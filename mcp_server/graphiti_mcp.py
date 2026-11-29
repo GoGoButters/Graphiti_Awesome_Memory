@@ -231,7 +231,8 @@ def _topic_lines(communities: Any, title: str) -> list:
     for c in communities:
         summary = (c.get("summary") or "").strip().replace("\n", " ")
         if len(summary) > TOPIC_SUMMARY_CHARS:
-            summary = summary[:TOPIC_SUMMARY_CHARS].rsplit(" ", 1)[0] + "…"
+            cut = summary[:TOPIC_SUMMARY_CHARS]
+            summary = (cut.rsplit(" ", 1)[0] or cut) + "…"
         lines.append(f"- **{c.get('name') or 'Topic'}**: {summary}")
     lines.append("")
     return lines

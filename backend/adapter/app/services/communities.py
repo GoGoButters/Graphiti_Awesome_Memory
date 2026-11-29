@@ -303,6 +303,8 @@ class CommunityService:
             summary, name, embedding = (
                 await self._describe(texts) if texts else ("", "", None)
             )
+            if texts and embedding is None:
+                continue  # stays pending: a swap must never drop a cluster on a transient failure
             await self._q(
                 """
                 MATCH (d:CommunityDraft {uuid: $u})
@@ -369,7 +371,7 @@ class CommunityService:
                 """
                 MATCH (n:Entity {group_id: $g})
                 WHERE NOT EXISTS { (:Community)-[:HAS_MEMBER]->(n) }
-                MATCH (n)-[r:RELATES_TO]-(:Entity)<-[:HAS_MEMBER]-(c:Community {group_id: $g})
+                MATCH (n)-[r:RELATES_TO]-(:Entity {group_id: $g})<-[:HAS_MEMBER]-(c:Community {group_id: $g})
                 WITH n, c, count(r) AS w
                 ORDER BY w DESC, c.uuid
                 WITH n, collect(c)[0] AS best
@@ -554,7 +556,7 @@ class CommunityService:
             groups = group_ids or await self.groups()
             states = {g: await self._state(g) for g in groups}
             for g in groups:
-                if states[g].get("full_built_at") and states[g].get("communities"):
+                if states[g].get("full_built_at"):
                     try:
                         report["groups"][g] = {"incremental": await self._incremental(g)}
                     except Exception as e:

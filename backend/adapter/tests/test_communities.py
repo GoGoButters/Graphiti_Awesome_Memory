@@ -146,6 +146,19 @@ async def test_refresh_deferred_when_budget_spent():
     assert await service._refresh("g", community) is None
 
 
+@pytest.mark.asyncio
+async def test_full_build_does_not_swap_when_embedding_fails():
+    service = _service()
+    service._budget = LLMBudget(None)
+    service.embedder.create = AsyncMock(side_effect=RuntimeError("embedder down"))
+    service._texts_for = AsyncMock(return_value=["a: s", "b: s", "c: s"])
+    service._q = AsyncMock(return_value=[{"uuid": "d1", "members": ["a", "b", "c"]}])
+    service._swap = AsyncMock()
+    result = await service._continue_full_build("g", "b1")
+    assert result == {"drafts_done": 0, "drafts_remaining": 1, "swapped": False}
+    service._swap.assert_not_awaited()
+
+
 def test_community_llm_uses_fast_model_only():
     from app.services.graphiti_client import graphiti_client
 
