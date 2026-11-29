@@ -136,9 +136,21 @@ curl -X POST http://<SERVER_IP>:8000/memory/query \
       }
     }
   ],
-  "total": 1
+  "total": 1,
+  "communities": [
+    {
+      "uuid": "community-uuid",
+      "name": "Alice's hobbies",
+      "summary": "Alice builds robots, attends a robotics club...",
+      "score": 0.81
+    }
+  ]
 }
 ```
+
+`communities` holds up to `SEARCH_COMMUNITIES_LIMIT` matching topic clusters (see
+[Communities](#communities)); they come from the same search, at no extra LLM cost.
+Pass `"include_communities": false` to omit them.
 
 ### Query Memory (Grouped by Source)
 
@@ -254,9 +266,10 @@ Admin endpoints require JWT token obtained by logging into the Admin UI at `http
 #### Communities & Consolidation
 
 - `GET /admin/users/{user_id}/communities` - Topic clusters with summaries (largest first)
-- `POST /admin/users/{user_id}/communities/build` - Rebuild this user's communities in background (LLM summaries)
-- `GET /admin/users/{user_id}/communities/status` - Build status (`idle|running|done|error`)
+- `POST /admin/users/{user_id}/communities/build` - Full rebuild of this user's communities in background (fast model, no budget)
+- `GET /admin/users/{user_id}/communities/status` - Manual job status (`idle|running|done|error`), stored count, `full_built_at`, `build_in_progress`, `drafts_done/drafts_total`, last nightly report
 - `GET /admin/users/{user_id}/communities/{uuid}/members?limit=300` - Community members in graph format
+- `POST /admin/communities/backfill?budget=1000` - Run the nightly community pass now for all groups (`budget=0` = unlimited)
 - `POST /admin/consolidate` - Run the nightly consolidation now
 
 #### File Management
@@ -302,7 +315,57 @@ Settings (env, defaults in `backend/adapter/app/core/config.py`):
 | `SKIP_TRIVIAL_MESSAGES` | `true` | Skip extraction for acknowledgements |
 | `CONSOLIDATION_ENABLED` / `CONSOLIDATION_HOUR_UTC` | `true` / 3 | Nightly maintenance |
 | `CONSOLIDATION_DELETE_ORPHANS` | `false` | Delete entities no episode mentions (reported otherwise) |
-| `CONSOLIDATION_BUILD_COMMUNITIES` | `false` | Rebuild communities nightly for groups with new episodes (LLM-heavy) |
+| `CONSOLIDATION_COMMUNITIES` | `true` | Nightly community pass: incremental update + due full builds |
+| `COMMUNITY_NIGHTLY_LLM_BUDGET` | 1000 | Fast-model calls per night for communities (0 = unlimited) |
+| `COMMUNITY_MIN_SIZE` | 3 | Smaller clusters join a neighbouring community or wait |
+| `COMMUNITY_FULL_REBUILD_DAYS` | 7 | Full rebuild interval (only if the group got new episodes) |
+| `COMMUNITY_RESUMMARY_GROWTH` | 0.3 | Rebuild a community summary from scratch after 30% growth |
+| `COMMUNITY_SUMMARY_MAX_MEMBERS` | 200 | Most connected members fed into a summary |
+| `COMMUNITY_UPDATE_BATCH` | 10 | Changed members folded into a summary per LLM call |
+| `COMMUNITY_LLM_CONCURRENCY` | 8 | Parallel fast-model calls during builds |
+| `SEARCH_COMMUNITIES_LIMIT` | 2 | Topics returned with `/memory/query` |
+
+### Communities
+
+Communities are topic clusters of a user's entity graph with an LLM summary
+(GraphRAG-style). They are built and maintained automatically, with the **fast
+model only** (`LLM_FAST_MODEL`; a dedicated LLM client uses it for both model slots).
+
+- **Full build** — first build, and every `COMMUNITY_FULL_REBUILD_DAYS` if the group
+  got new episodes. Label propagation over `RELATES_TO`; clusters below
+  `COMMUNITY_MIN_SIZE` merge into the cluster most of their neighbours are in,
+  isolated leftovers stay unassigned. Each cluster is summarised map-reduce style
+  (≈ one call per member, capped at `COMMUNITY_SUMMARY_MAX_MEMBERS`) plus one call
+  for its name. Clusters are staged as `:CommunityDraft` nodes, so a build can span
+  several nights under the budget; when all are done they replace the group's
+  `Community` nodes in one transaction — search never sees a half-built set.
+- **Incremental update** (every night, groups with a finished full build):
+  1. unassigned entities join the community most of their neighbours belong to — no LLM;
+  2. connected groups of leftover entities (≥ `COMMUNITY_MIN_SIZE`) become new communities;
+  3. a community whose members changed since its `summary_at` (new members, or members
+     mentioned by newer episodes) folds the changed members into its summary — one call
+     per `COMMUNITY_UPDATE_BATCH` members, the name is kept. After more than
+     `COMMUNITY_RESUMMARY_GROWTH` growth since the last full summary, summary and name
+     are rebuilt from scratch instead;
+  4. communities left without members are dropped.
+- **Budget** — `COMMUNITY_NIGHTLY_LLM_BUDGET` calls per night across all groups:
+  incremental updates first, the rest goes to full builds. Work that does not fit
+  is deferred to the next night (the first unit of a run always runs).
+- **State** is stored in Neo4j (`:CommunityState {group_id, full_built_at, build_id}`),
+  so restarts lose nothing.
+
+How agents see communities: `/memory/query` returns matching topics next to the
+facts (MCP `code_recall` / `graphiti_recall_context` print them as a "Topics" block),
+and `GET /memory/users/{id}/profile` (MCP `code_topics` / `graphiti_get_profile`)
+returns the largest topics as an overview.
+
+**Token cost** (one fast-model call ≈ 0.7–1k input + ~150 output tokens):
+
+| Operation | Calls |
+|---|---|
+| Full build of a group | ≈ number of entities in clusters (≤ 200 per cluster) + 1 per cluster |
+| Nightly incremental update | ≈ 1 per changed community (+ new clusters), typically 10–40 per night |
+| Search / profile | 0 (no LLM) |
 
 ## OpenClaw MCP Integration
 
@@ -333,7 +396,8 @@ Add to your OpenClaw MCP config:
 |------|-------------|
 | `graphiti_append_memory` | Store a fact in the user's knowledge graph |
 | `graphiti_query_memory` | Semantic search across user memories |
-| `graphiti_recall_context` | Retrieve relevant memories formatted as conversation context |
+| `graphiti_recall_context` | Retrieve relevant memories (topics + facts) formatted as conversation context |
+| `graphiti_get_profile` | Overview of a user's memory grouped by topic (communities) |
 | `graphiti_get_episodes` | View episode history for a user |
 | `graphiti_get_user_stats` | Get memory statistics for a user |
 | `graphiti_delete_file` | Delete all facts from a source file |

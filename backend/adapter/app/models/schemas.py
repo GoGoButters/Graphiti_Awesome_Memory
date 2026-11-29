@@ -37,6 +37,14 @@ class MemoryQueryRequest(BaseModel):
     # (default center: the user's most connected entity)
     search_mode: Literal["hybrid", "node_distance"] = "hybrid"
     center_node_uuid: Optional[str] = None
+    # Return matching topic clusters (communities) alongside the facts
+    include_communities: bool = True
+
+class CommunityHit(BaseModel):
+    uuid: str
+    name: str
+    summary: str
+    score: Optional[float] = None
 
 class MemoryHit(BaseModel):
     fact: str  # The relationship fact from Graphiti
@@ -48,6 +56,7 @@ class MemoryHit(BaseModel):
 class MemoryQueryResponse(BaseModel):
     hits: List[MemoryHit]
     total: int
+    communities: List[CommunityHit] = []
 
 class MemorySummaryRequest(BaseModel):
     user_id: str

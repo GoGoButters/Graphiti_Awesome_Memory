@@ -8,11 +8,14 @@ including memory append, query, and management capabilities.
 Two profiles are supported (GRAPHITI_PROFILE):
 
 * ``full`` (default) — the personal-agent tool set:
-  append / query / recall_context / episodes / stats / delete_file.
+  append / query / recall_context / profile / episodes / stats / delete_file.
 * ``code`` — a restricted profile for coding agents: reads and writes are pinned
   to one scope (GRAPHITI_USER_ID), the scope is not exposed as a tool argument,
   deletes are not available, and writes are typed (request / result / project) so
-  episodes keep a uniform shape.
+  episodes keep a uniform shape. Reads: code_recall (topics + facts) and
+  code_topics (overview by topic).
+
+Query results include matching topic clusters (communities) as a "topics" block.
 
 When ``GRAPHITI_USER_ID`` is set, every operation is pinned to that scope and any
 ``user_id`` passed by the client is ignored.
@@ -217,6 +220,28 @@ async def _append(user_id: str, text: str, role: str, metadata: Dict[str, Any]) 
     return await _make_request("/memory/append", method="POST", json=payload)
 
 
+TOPIC_SUMMARY_CHARS = 400
+
+
+def _topic_lines(communities: Any, title: str) -> list:
+    """Markdown block for the topic clusters (communities) /memory/query returns."""
+    if not communities:
+        return []
+    lines = [title, ""]
+    for c in communities:
+        summary = (c.get("summary") or "").strip().replace("\n", " ")
+        if len(summary) > TOPIC_SUMMARY_CHARS:
+            summary = summary[:TOPIC_SUMMARY_CHARS].rsplit(" ", 1)[0] + "…"
+        lines.append(f"- **{c.get('name') or 'Topic'}**: {summary}")
+    lines.append("")
+    return lines
+
+
+async def _profile(user_id: str) -> str:
+    result = await _make_request(f"/memory/users/{quote(user_id, safe='')}/profile")
+    return result.get("summary") or "No profile yet."
+
+
 def _append_ack(user_id: str, result: Dict[str, Any]) -> str:
     return f"""# Memory Appended Successfully
 
@@ -296,6 +321,7 @@ if PROFILE == "full":
                 lines.append(f"- **Date**: {hit.get('created_at', 'N/A')}")
                 lines.append("")
 
+            lines.extend(_topic_lines(result.get("communities"), "## Related topics"))
             return "\n".join(lines)
 
         except Exception as e:
@@ -436,6 +462,7 @@ if PROFILE == "full":
                 return f"## Memory Recall: {user_id}\n\nNo relevant memories found."
 
             lines = [f"## Memory Recall: {user_id}", ""]
+            lines.extend(_topic_lines(result.get("communities"), "Related topics:"))
             lines.append("Relevant facts from long-term memory:")
             lines.append("")
 
@@ -450,6 +477,30 @@ if PROFILE == "full":
 
             return "\n".join(lines)
 
+        except Exception as e:
+            return _handle_error(e)
+
+
+    @mcp.tool(
+        name="graphiti_get_profile",
+        annotations={
+            "title": "Get Memory Profile (Topics)",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False
+        }
+    )
+    async def graphiti_get_profile(user_id: Optional[str] = None) -> str:
+        """Overview of everything known about a user, grouped by topic.
+
+        Returns the summaries of the largest topic clusters (communities) of the
+        user's knowledge graph, or of the most connected entities if no topics
+        were built yet. No LLM call. Use at the start of a conversation for a
+        broad picture; use graphiti_recall_context for specific facts.
+        """
+        try:
+            return await _profile(_resolve_user_id(user_id))
         except Exception as e:
             return _handle_error(e)
 
@@ -479,19 +530,48 @@ else:
         Call this at the start of a session, and whenever the user says things like
         "посмотри в graphiti", "посмотри в памяти", "мы с hermes делали ...",
         "я правил код с другим ИИ", "что мы решали по <проект>".
+
+        Returns matching topics (summaries of related clusters of the memory
+        graph) followed by individual facts.
         """
         try:
             payload = {"user_id": SCOPE, "query": query, "limit": max(1, min(int(limit), 50))}
             result = await _make_request("/memory/query", method="POST", json=payload)
             hits = result.get("hits", [])
-            if not hits:
+            topics = _topic_lines(result.get("communities"), "## Темы")
+            if not hits and not topics:
                 return f"# Memory: nothing found for '{query}'"
-            lines = [f"# Memory: '{query}'", ""]
+            lines = [f"# Memory: '{query}'", ""] + topics
+            if hits:
+                lines.append("## Факты")
             for hit in hits:
                 lines.append(
                     f"- {hit.get('fact', 'N/A')} _(score {hit.get('score', 0):.2f}, {hit.get('created_at', 'N/A')})_"
                 )
             return "\n".join(lines)
+        except Exception as e:
+            return _handle_error(e)
+
+
+    @mcp.tool(
+        name="code_topics",
+        annotations={
+            "title": "Memory Overview by Topic",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False
+        }
+    )
+    async def code_topics() -> str:
+        """Overview of the whole coding memory, grouped by topic (projects, infrastructure, decisions).
+
+        Summaries of the largest topic clusters of the memory graph. Use when you
+        need the broad picture rather than facts about one thing; for specific
+        questions use code_recall.
+        """
+        try:
+            return await _profile(SCOPE)
         except Exception as e:
             return _handle_error(e)
 

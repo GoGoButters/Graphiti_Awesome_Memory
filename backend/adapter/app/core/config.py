@@ -78,7 +78,17 @@ class Settings(BaseSettings):
     CONSOLIDATION_ENABLED: bool = True
     CONSOLIDATION_HOUR_UTC: int = 3
     CONSOLIDATION_DELETE_ORPHANS: bool = False  # report only by default
-    CONSOLIDATION_BUILD_COMMUNITIES: bool = False  # LLM-heavy, opt-in
+    CONSOLIDATION_COMMUNITIES: bool = True  # nightly incremental update + weekly rebuild
+
+    # Communities (topic clusters). All LLM work uses LLM_FAST_MODEL only.
+    COMMUNITY_NIGHTLY_LLM_BUDGET: int = 1000  # fast-model calls per night, 0 = unlimited
+    COMMUNITY_MIN_SIZE: int = 3  # smaller clusters merge into a neighbour or wait
+    COMMUNITY_FULL_REBUILD_DAYS: int = 7  # full rebuild if the group got new episodes
+    COMMUNITY_RESUMMARY_GROWTH: float = 0.3  # rebuild a summary after 30% growth
+    COMMUNITY_SUMMARY_MAX_MEMBERS: int = 200  # most connected members fed to the summary
+    COMMUNITY_UPDATE_BATCH: int = 10  # changed members folded in per LLM call
+    COMMUNITY_LLM_CONCURRENCY: int = 8
+    SEARCH_COMMUNITIES_LIMIT: int = 2  # topics returned with /memory/query
     
     @property
     def allowed_origins_list(self) -> List[str]:

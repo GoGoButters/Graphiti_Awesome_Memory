@@ -33,6 +33,7 @@ from graphiti_core.utils.maintenance import community_operations as _community_o
 
 from app.core.config import settings
 from app.models.schemas import MemoryHit
+from app.services.communities import CommunityService
 
 logger = logging.getLogger(__name__)
 
@@ -1658,6 +1659,16 @@ class GraphitiWrapper:
                 max_tokens=settings.LLM_MAX_TOKENS,
             )
 
+            # Communities use the fast model only: graphiti's summarize_pair and
+            # summary_description go to `model` (medium), so both slots are fast
+            community_llm_client = OpenAIClient(
+                client=llm_async_client,
+                config=LLMConfig(
+                    model=settings.LLM_FAST_MODEL, small_model=settings.LLM_FAST_MODEL
+                ),
+                max_tokens=settings.LLM_MAX_TOKENS,
+            )
+
             # Create AsyncOpenAI client for embeddings
             embedder_async_client = AsyncOpenAI(
                 base_url=settings.EMBEDDING_BASE_URL,
@@ -1690,6 +1701,10 @@ class GraphitiWrapper:
                 llm_client=llm_client,
                 embedder=embedder,
                 cross_encoder=reranker,
+            )
+
+            self.communities = CommunityService(
+                self.client.driver, community_llm_client, embedder
             )
 
             logger.info(
@@ -2140,9 +2155,14 @@ class GraphitiWrapper:
         center_node_uuid: Optional[str] = None,
         include_invalid: Optional[bool] = None,
         search_mode: str = "hybrid",
+        communities_out: Optional[List[Dict[str, Any]]] = None,
     ) -> List[MemoryHit]:
         """
         Search for relevant memories (edges) in the knowledge graph.
+
+        The combined search also matches communities; pass a list as
+        communities_out to receive the top SEARCH_COMMUNITIES_LIMIT of them
+        (uuid, name, summary, score).
 
         Uses COMBINED_HYBRID_SEARCH_CROSS_ENCODER when USE_RERANKER=true,
         falls back to COMBINED_HYBRID_SEARCH_RRF otherwise or on reranker failure.
@@ -2171,6 +2191,8 @@ class GraphitiWrapper:
 
             results = []
             reranker_scores = []
+            found_communities = []
+            community_scores = []
 
             if search_mode == "node_distance":
                 if not center_node_uuid:
@@ -2208,6 +2230,10 @@ class GraphitiWrapper:
                     )
                     results = search_results.edges
                     reranker_scores = getattr(search_results, "edge_reranker_scores", []) or []
+                    found_communities = getattr(search_results, "communities", []) or []
+                    community_scores = (
+                        getattr(search_results, "community_reranker_scores", []) or []
+                    )
                     logger.debug(f"edges={len(results)}, scores={len(reranker_scores)}")
                     log_scores = [round(s, 2) for s in reranker_scores[:10]]
                     logger.info(
@@ -2230,7 +2256,24 @@ class GraphitiWrapper:
                     group_ids=[user_id],
                 )
                 results = search_results.edges
+                found_communities = getattr(search_results, "communities", []) or []
+                community_scores = (
+                    getattr(search_results, "community_reranker_scores", []) or []
+                )
                 logger.info(f"✓ RRF search got {len(results)} results")
+
+            if communities_out is not None:
+                for i, c in enumerate(found_communities[: settings.SEARCH_COMMUNITIES_LIMIT]):
+                    communities_out.append(
+                        {
+                            "uuid": c.uuid,
+                            "name": c.name or "",
+                            "summary": c.summary or "",
+                            "score": float(community_scores[i])
+                            if i < len(community_scores)
+                            else None,
+                        }
+                    )
 
             # Pair each edge with its score before any filtering so they stay aligned.
             # Without reranker scores, keep the engine's ranking as a rank-based score.
@@ -2516,7 +2559,8 @@ class GraphitiWrapper:
 
             query = """
             MATCH (n)
-            WHERE (n:Episodic OR n:Entity OR n:Community) AND n.group_id = $user_id
+            WHERE (n:Episodic OR n:Entity OR n:Community OR n:CommunityDraft
+                   OR n:CommunityState) AND n.group_id = $user_id
             DETACH DELETE n
             RETURN count(n) as nodes_deleted
             """
@@ -2909,20 +2953,6 @@ class GraphitiWrapper:
             logger.info(f"Found {orphans} orphan entities (not deleted)")
         return orphans
 
-    async def groups_needing_communities(self) -> List[str]:
-        """Groups with episodes newer than their latest community build."""
-        query = """
-        MATCH (e:Episodic)
-        WHERE e.group_id IS NOT NULL
-        WITH e.group_id AS g, max(e.created_at) AS last_episode
-        OPTIONAL MATCH (c:Community {group_id: g})
-        WITH g, last_episode, max(c.created_at) AS last_build
-        WHERE last_build IS NULL OR last_episode > last_build
-        RETURN g
-        """
-        result = await self.client.driver.execute_query(query, database_="neo4j")
-        return [r["g"] for r in result.records]
-
     async def consolidate(self) -> Dict[str, Any]:
         """Nightly "sleep-time" consolidation. Non-destructive unless configured."""
         report: Dict[str, Any] = {}
@@ -2933,13 +2963,13 @@ class GraphitiWrapper:
             )
         except Exception as e:
             logger.error(f"Orphan check failed: {e}")
-        if settings.CONSOLIDATION_BUILD_COMMUNITIES:
-            rebuilt = []
-            for group_id in await self.groups_needing_communities():
-                job = await self.build_communities_for_user(group_id)
-                if job.get("status") == "done":
-                    rebuilt.append(group_id)
-            report["communities_rebuilt"] = rebuilt
+        if settings.CONSOLIDATION_COMMUNITIES:
+            try:
+                report["communities"] = await self.communities.run(
+                    budget=settings.COMMUNITY_NIGHTLY_LLM_BUDGET
+                )
+            except Exception as e:
+                logger.error(f"Community maintenance failed: {e}", exc_info=True)
         logger.info(f"Consolidation report: {report}")
         return report
 
@@ -2965,12 +2995,19 @@ class GraphitiWrapper:
         record = result.records[0] if result.records else None
         status["built"] = int(record["built"]) if record else 0
         status["last_built_at"] = record["last_built_at"] if record else None
+        status.update(await self.communities.status(user_id))
         return status
+
+    async def run_community_maintenance(
+        self, budget: Optional[int] = None
+    ) -> Dict[str, Any]:
+        """Backfill/nightly pass over all groups (see CommunityService.run)."""
+        return await self.communities.run(budget=budget)
 
     async def build_communities_for_user(self, user_id: str) -> Dict[str, Any]:
         """
-        Rebuild communities for one group (graphiti removes only this group's
-        Community nodes). LLM-heavy: one summary per merge step.
+        Full rebuild of one group's communities with the fast model, no budget.
+        The new set replaces the old one in a single transaction.
         """
         if getattr(self, "_community_jobs", None) is None:
             self._community_jobs = {}
@@ -2986,9 +3023,9 @@ class GraphitiWrapper:
         }
         self._community_jobs[user_id] = job
         try:
-            nodes, _ = await self.client.build_communities(group_ids=[user_id])
-            job.update(status="done", communities=len(nodes))
-            logger.info(f"Built {len(nodes)} communities for {user_id}")
+            built = await self.communities.full_build(user_id)
+            job.update(status="done", communities=built)
+            logger.info(f"Built {built} communities for {user_id}")
         except Exception as e:
             job.update(status="error", error=str(e)[:500])
             logger.error(f"Community build failed for {user_id}: {e}", exc_info=True)

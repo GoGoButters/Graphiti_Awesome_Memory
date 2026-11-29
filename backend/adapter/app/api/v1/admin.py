@@ -95,8 +95,9 @@ async def build_user_communities(
     username: str = Depends(verify_jwt),
 ):
     """
-    Rebuild communities for this user in background (label propagation +
-    LLM summaries; replaces only this user's Community nodes).
+    Full rebuild of this user's communities in background with the fast model
+    (label propagation + LLM summaries; the new set replaces only this user's
+    Community nodes, in one transaction).
     """
     job = graphiti_client.get_community_job(user_id)
     if job.get("status") == "running":
@@ -122,6 +123,25 @@ async def get_community_members(
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to load community: {e}")
+
+
+@router.post("/communities/backfill")
+async def backfill_communities(
+    background_tasks: BackgroundTasks,
+    budget: int = Query(
+        default=settings.COMMUNITY_NIGHTLY_LLM_BUDGET,
+        ge=0,
+        description="Fast-model calls for this run, 0 = unlimited",
+    ),
+    username: str = Depends(verify_jwt),
+):
+    """
+    Run the nightly community pass now for all groups: incremental update where
+    communities exist, full build where they are missing, stale or unfinished.
+    Progress: GET /users/{id}/communities/status.
+    """
+    background_tasks.add_task(graphiti_client.run_community_maintenance, budget)
+    return {"status": "started", "budget": budget or None}
 
 
 @router.post("/consolidate")

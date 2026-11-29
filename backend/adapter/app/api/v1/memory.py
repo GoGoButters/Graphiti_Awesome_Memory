@@ -123,7 +123,10 @@ async def append_memory_bulk(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-async def _search(request: MemoryQueryRequest):
+async def _search(request: MemoryQueryRequest, communities_out=None):
+    kwargs = {}
+    if communities_out is not None:
+        kwargs["communities_out"] = communities_out
     return await graphiti_client.search(
         request.user_id,
         request.query,
@@ -131,6 +134,7 @@ async def _search(request: MemoryQueryRequest):
         center_node_uuid=request.center_node_uuid,
         include_invalid=request.include_invalid,
         search_mode=request.search_mode,
+        **kwargs,
     )
 
 
@@ -140,10 +144,12 @@ async def query_memory(
     api_key: str = Depends(get_api_key)
 ):
     try:
-        hits = await _search(request)
+        communities = [] if request.include_communities else None
+        hits = await _search(request, communities)
         return MemoryQueryResponse(
             hits=hits,
-            total=len(hits)
+            total=len(hits),
+            communities=communities or [],
         )
     except Exception as e:
         logger.error(f"Error in query_memory: {e}")

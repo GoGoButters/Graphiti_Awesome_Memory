@@ -27,6 +27,7 @@ def mock_graphiti():
         return_value={"status": "idle", "built": 0, "last_built_at": None}
     )
     mock.build_communities_for_user = AsyncMock(return_value={"status": "done"})
+    mock.run_community_maintenance = AsyncMock(return_value={})
     mock.get_community_members_graph = AsyncMock(return_value={"nodes": [], "edges": []})
     mock.delete_pending_episode = AsyncMock()
     mock.delete_file_episodes = AsyncMock(return_value=True)
