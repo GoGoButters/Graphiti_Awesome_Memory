@@ -31,9 +31,10 @@ REMOVE_EPISODE = """
 MATCH (e:Episodic {uuid: $uuid})
 OPTIONAL MATCH ()-[r:RELATES_TO]->() WHERE r.uuid IN coalesce(e.entity_edges, [])
 WITH e, collect(r) AS rs
-FOREACH (x IN [r IN rs WHERE size(coalesce(r.episodes, [])) <= 1] | DELETE x)
-FOREACH (x IN [r IN rs WHERE size(coalesce(r.episodes, [])) > 1] |
-         SET x.episodes = [y IN x.episodes WHERE y <> e.uuid])
+WITH e, [r IN rs WHERE size(coalesce(r.episodes, [])) <= 1] AS only_here,
+        [r IN rs WHERE size(coalesce(r.episodes, [])) > 1] AS shared
+FOREACH (x IN shared | SET x.episodes = [y IN x.episodes WHERE y <> e.uuid])
+FOREACH (x IN only_here | DELETE x)
 WITH e
 OPTIONAL MATCH (e)-[:MENTIONS]->(n:Entity)
 WITH e, collect(n) AS ns
@@ -80,7 +81,7 @@ async def classify(args) -> None:
         """,
         g=args.group,
     )
-    episodes = [dict(r) for r in res.records]
+    episodes = [dict(r) for r in res.records][: args.limit or None]
     print(f"{len(episodes)} episodes, children: {[c['name'] for c in children]}", file=sys.stderr)
     sem = asyncio.Semaphore(args.concurrency)
     results: Dict[str, Dict[str, Any]] = {}
@@ -139,6 +140,12 @@ async def apply(args) -> None:
                     "migrated_from": r["uuid"]}
             if part["group_id"] != group:
                 meta["routed_from"] = group
+            already = await graphiti_client._driver.execute_query(
+                "MATCH (e:Episodic {group_id: $g, migrated_from: $m}) WHERE e.content = $t RETURN count(e) AS n",
+                g=part["group_id"], m=r["uuid"], t=part["text"],
+            )
+            if already.records and already.records[0]["n"]:
+                continue  # ingested by an interrupted run
             for attempt in range(3):
                 try:
                     await graphiti_client.add_episode(part["group_id"], part["text"], meta)
@@ -167,6 +174,7 @@ def main():
     c.add_argument("--group", required=True)
     c.add_argument("--out", required=True)
     c.add_argument("--concurrency", type=int, default=4)
+    c.add_argument("--limit", type=int, default=0, help="first N episodes only (trial runs)")
     a = sub.add_parser("apply")
     a.add_argument("--report", required=True)
     a.add_argument("--limit", type=int, default=0)
