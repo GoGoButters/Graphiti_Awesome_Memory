@@ -89,6 +89,12 @@ class Settings(BaseSettings):
     COMMUNITY_UPDATE_BATCH: int = 10  # changed members folded in per LLM call
     COMMUNITY_LLM_CONCURRENCY: int = 8
     SEARCH_COMMUNITIES_LIMIT: int = 2  # topics returned with /memory/query
+
+    # Nightly instance backups (every group, full fidelity) with rotation
+    BACKUP_ENABLED: bool = True
+    BACKUP_DIR: str = "/backups"
+    BACKUP_HOUR_UTC: int = 2
+    BACKUP_KEEP: int = 14  # newest archives kept
     
     @property
     def allowed_origins_list(self) -> List[str]:

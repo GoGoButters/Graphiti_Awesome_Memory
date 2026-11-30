@@ -80,6 +80,21 @@ async def consolidation_loop():
             logger.error(f"Consolidation failed: {e}")
 
 
+async def backup_loop():
+    """Nightly instance backup into BACKUP_DIR, newest BACKUP_KEEP kept."""
+    from app.services.backup_service import BackupService, write_instance_backup
+
+    while True:
+        await asyncio.sleep(_seconds_until_hour_utc(settings.BACKUP_HOUR_UTC))
+        try:
+            result = await write_instance_backup(
+                BackupService(graphiti_client.client.driver), settings.BACKUP_DIR, settings.BACKUP_KEEP
+            )
+            logger.info(f"Nightly backup written: {result['name']} {result['metadata']['counts']}")
+        except Exception as e:
+            logger.error(f"Nightly backup failed: {e}", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup maintenance runs in background so the API is available immediately
@@ -89,6 +104,8 @@ async def lifespan(app: FastAPI):
     ]
     if settings.CONSOLIDATION_ENABLED:
         background.append(asyncio.create_task(consolidation_loop()))
+    if settings.BACKUP_ENABLED:
+        background.append(asyncio.create_task(backup_loop()))
     yield
     for task in background:
         task.cancel()

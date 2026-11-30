@@ -50,6 +50,9 @@ services:
       - SEMAPHORE_LIMIT=20
     env_file:
       - .env.adapter
+    volumes:
+      # Nightly instance backups (BACKUP_DIR)
+      - ${BACKUP_HOST_DIR:-./backups}:/backups
     security_opt:
       - apparmor:unconfined
     depends_on:

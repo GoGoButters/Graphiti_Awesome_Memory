@@ -6,6 +6,9 @@ from app.services.graphiti_client import graphiti_client
 from app.services.reprocessing_service import reprocessing_service
 from typing import Dict, Any
 
+import logging
+
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -235,84 +238,95 @@ async def delete_user_file(
         raise HTTPException(status_code=500, detail="Failed to delete file")
 
 
-@router.get("/users/{user_id}/backup")
-async def download_user_backup(user_id: str, username: str = Depends(verify_jwt)):
-    """
-    Download complete user data backup as tar.gz archive
-
-    Returns a tar.gz file containing:
-    - metadata.json: Export version, timestamp, counts
-    - episodes.json: All user episodes
-    - entities.json: All entities
-    - edges.json: All relationships
-    """
-    from fastapi.responses import Response
+def _backup_service():
     from app.services.backup_service import BackupService
 
-    backup_service = BackupService(graphiti_client.client.driver)
+    return BackupService(graphiti_client.client.driver)
+
+
+async def _archive_response(groups, filename: str):
+    import os
+    import tempfile
+    from fastapi.responses import FileResponse
+    from starlette.background import BackgroundTask
+
+    fd, path = tempfile.mkstemp(suffix=".tar.gz")
+    os.close(fd)
+    try:
+        await _backup_service().write_archive(groups, path)
+    except Exception as e:
+        os.remove(path)
+        logger.error(f"Backup of {groups} failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to create backup: {e}")
+    return FileResponse(
+        path,
+        media_type="application/gzip",
+        filename=filename,
+        background=BackgroundTask(os.remove, path),
+    )
+
+
+@router.get("/users/{user_id}/backup")
+async def download_user_backup(user_id: str, username: str = Depends(verify_jwt)):
+    """Full-fidelity backup of one group (format 2, see backup_service)."""
+    return await _archive_response([user_id], f"{user_id}.tar.gz")
+
+
+@router.get("/backup")
+async def download_instance_backup(username: str = Depends(verify_jwt)):
+    """Backup of every group in one archive."""
+    from datetime import datetime, timezone
+
+    groups = await _backup_service().list_groups()
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return await _archive_response(groups, f"instance-{stamp}.tar.gz")
+
+
+@router.get("/backups")
+async def list_backups(username: str = Depends(verify_jwt)):
+    """Stored nightly backups (BACKUP_DIR)."""
+    from app.services.backup_service import list_stored_backups
+
+    return {"dir": settings.BACKUP_DIR, "backups": list_stored_backups(settings.BACKUP_DIR)}
+
+
+@router.post("/backups/run")
+async def run_backup_now(username: str = Depends(verify_jwt)):
+    """Write an instance backup into BACKUP_DIR now (same as the nightly job)."""
+    from app.services.backup_service import write_instance_backup
 
     try:
-        archive_bytes = await backup_service.create_backup(user_id)
-
-        return Response(
-            content=archive_bytes,
-            media_type="application/gzip",
-            headers={"Content-Disposition": f'attachment; filename="{user_id}.tar.gz"'},
-        )
+        return await write_instance_backup(_backup_service(), settings.BACKUP_DIR, settings.BACKUP_KEEP)
     except Exception as e:
-        import logging
-
-        logging.getLogger("app.api.v1.admin").error(
-            f"Error creating backup for {user_id}: {e}"
-        )
-        raise HTTPException(
-            status_code=500, detail=f"Failed to create backup: {str(e)}"
-        )
+        logger.error(f"Backup run failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Backup failed: {e}")
 
 
 @router.post("/users/restore")
 async def restore_user_backup(
     file: UploadFile = File(...),
-    replace: bool = False,
     new_user_id: str = None,
     username: str = Depends(verify_jwt),
 ):
     """
-    Restore user data from backup archive
-
-    Args:
-        file: tar.gz backup file
-        replace: If true, delete existing user data before restore
-        new_user_id: Optional new user ID (for renaming during restore)
-
-    Returns:
-        RestoreResponse with restoration statistics
+    Restore a backup archive (format 1 or 2). Never deletes: data is MERGEd.
+    new_user_id restores a single-group archive under another group id
+    (uuids are rewritten so the copy does not collide with the original).
     """
-    from fastapi import UploadFile, File
-    from app.services.backup_service import BackupService
-    from app.models.schemas import RestoreResponse
+    import os
+    import shutil
+    import tempfile
 
-    backup_service = BackupService(graphiti_client.client.driver)
-
+    fd, path = tempfile.mkstemp(suffix=".tar.gz")
     try:
-        # Read uploaded file
-        archive_bytes = await file.read()
-
-        # Restore backup with optional new user ID
-        response = await backup_service.restore_backup(
-            archive_bytes, replace=replace, new_user_id=new_user_id
-        )
-
-        return response
-    except Exception as e:
-        import logging
-
-        logging.getLogger("app.api.v1.admin").error(
-            f"Error restoring backup: {e}", exc_info=True
-        )
-        raise HTTPException(
-            status_code=500, detail=f"Failed to restore backup: {str(e)}"
-        )
+        with os.fdopen(fd, "wb") as out:
+            shutil.copyfileobj(file.file, out)
+        response = await _backup_service().restore_backup(path=path, new_user_id=new_user_id)
+    finally:
+        os.remove(path)
+    if response.status != "success":
+        raise HTTPException(status_code=400, detail=response.message)
+    return response
 
 
 @router.post("/reprocess/{user_id}")
