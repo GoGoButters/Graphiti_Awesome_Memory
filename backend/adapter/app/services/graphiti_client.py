@@ -37,6 +37,18 @@ from app.services.communities import CommunityService
 
 logger = logging.getLogger(__name__)
 
+# Always part of the extraction prompt (the UI setting is appended). Without it
+# events get extracted as present states ("X is launching ads") and are later
+# "invalidated" by any newer mention, which hides true facts from search.
+EXTRACTION_GUIDANCE = (
+    "Facts about time: an event (something that happened: launched, fixed, deployed, bought, "
+    "decided) is a past fact with its date, e.g. 'On 2026-09-03 node X started working'; never "
+    "turn an event into a present state. A state (how something is configured or works now) "
+    "should name what it replaced when the text says so, e.g. 'X is configured via Z instead of "
+    "Y'. A new fact contradicts an old one only if both cannot be true at the same time; "
+    "additional details, a later event or a different aspect of the same thing are not contradictions."
+)
+
 # Episode metadata stored on the Episodic node
 PROVENANCE_KEYS = ("written_by", "agent", "routed_from", "router_class")
 
@@ -1702,7 +1714,11 @@ class GraphitiWrapper:
         )
         llm_client = OpenAIClient(
             client=llm_async_client,
-            config=LLMConfig(model=settings.LLM_MODEL, small_model=settings.LLM_FAST_MODEL),
+            config=LLMConfig(
+                model=settings.LLM_MODEL,
+                # dedup / invalidation decisions: a weak model here marks true facts outdated
+                small_model=settings.LLM_EDGE_MODEL or settings.LLM_MODEL,
+            ),
             max_tokens=settings.LLM_MAX_TOKENS,
         )
         # Communities use the fast model only: graphiti's summarize_pair and
@@ -1741,6 +1757,7 @@ class GraphitiWrapper:
         self.configured = self.models_configured()
         logger.info(
             f"Model clients configured (ready={self.configured}): main={settings.LLM_MODEL}, "
+            f"edge={settings.LLM_EDGE_MODEL or settings.LLM_MODEL}, "
             f"fast={settings.LLM_FAST_MODEL}, embedder={settings.EMBEDDING_MODEL}, "
             f"reranker={settings.RERANKER_MODEL}"
         )
@@ -1967,7 +1984,9 @@ class GraphitiWrapper:
         logger.info(f"[EXTRACT_START] user={user_id}, text_len={len(text)}")
 
         try:
-            custom_instructions = settings.CUSTOM_EXTRACTION_INSTRUCTIONS or None
+            custom_instructions = "\n\n".join(
+                x for x in (EXTRACTION_GUIDANCE, settings.CUSTOM_EXTRACTION_INSTRUCTIONS) if x
+            )
 
             await self.client.add_episode(
                 name=episode_name,
@@ -2538,7 +2557,7 @@ class GraphitiWrapper:
 
             query = """
             MATCH (n)
-            WHERE (n:Episodic OR n:Entity OR n:Community OR n:CommunityDraft
+            WHERE (n:Episodic OR n:Entity OR n:Community OR n:CommunityDraft OR n:RouteLog
                    OR n:CommunityState) AND n.group_id = $user_id
             DETACH DELETE n
             RETURN count(n) as nodes_deleted
@@ -2800,6 +2819,12 @@ class GraphitiWrapper:
         """Nightly "sleep-time" consolidation. Non-destructive unless configured."""
         report: Dict[str, Any] = {}
         report["sentinel_fixed"] = await self.fix_sentinel_expired_at()
+        try:
+            await self.client.driver.execute_query(
+                "MATCH (l:RouteLog) WHERE l.at < datetime() - duration('P30D') DETACH DELETE l"
+            )
+        except Exception as e:
+            logger.error(f"Route log cleanup failed: {e}")
         try:
             report["orphan_entities"] = await self.cleanup_orphan_entities(
                 delete=settings.CONSOLIDATION_DELETE_ORPHANS

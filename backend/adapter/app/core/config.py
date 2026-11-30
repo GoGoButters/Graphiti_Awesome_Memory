@@ -34,7 +34,13 @@ class Settings(BaseSettings):
     LLM_API_KEY: str = ""
     LLM_MODEL: str = ""
 
-    # Fast LLM (deduplication, communities)
+    # Model for graphiti's small tasks during extraction: entity/fact dedup and
+    # deciding whether a new fact invalidates an old one. "" = the main model.
+    LLM_EDGE_MODEL: str = ""
+    # Model of the write router (parent -> child memories). "" = the main model.
+    ROUTER_MODEL: str = ""
+
+    # Fast LLM (communities)
     LLM_FAST_BASE_URL: str = ""
     LLM_FAST_API_KEY: str = ""
     LLM_FAST_MODEL: str = ""

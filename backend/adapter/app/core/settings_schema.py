@@ -12,7 +12,7 @@ MODEL_SLOTS: Dict[str, Dict[str, str]] = {
             "label": "Основная модель", "help": "Извлечение фактов и сущностей из записей."},
     "llm_fast": {"base_url": "LLM_FAST_BASE_URL", "api_key": "LLM_FAST_API_KEY", "model": "LLM_FAST_MODEL",
                  "kind": "llm", "label": "Быстрая модель",
-                 "help": "Дедупликация и темы (communities). Дешёвая модель без рассуждений."},
+                 "help": "Описания тем (communities). Дешёвая модель без рассуждений."},
     "embedding": {"base_url": "EMBEDDING_BASE_URL", "api_key": "EMBEDDING_API_KEY", "model": "EMBEDDING_MODEL",
                   "kind": "embedding", "label": "Эмбеддинги",
                   "help": "Векторный поиск. Смена модели требует пересчёта всех векторов."},
@@ -26,6 +26,13 @@ REQUIRED_SLOTS = ("llm", "llm_fast", "embedding")
 
 # Plain settings: field -> metadata. type: str | text | int | float | bool | select
 FIELDS: List[Dict[str, Any]] = [
+    # Models (on the main model's endpoint)
+    {"key": "LLM_EDGE_MODEL", "group": "models", "type": "str",
+     "label": "Модель для дедупликации и устаревания фактов",
+     "help": "Решает, заменяет ли новый факт старый. Пусто — основная модель. Слабая модель здесь "
+             "ошибочно помечает верные факты устаревшими."},
+    {"key": "ROUTER_MODEL", "group": "models", "type": "str", "label": "Модель роутера записей",
+     "help": "Раскладывает записи родительского профиля по дочерним. Пусто — основная модель."},
     # Extraction
     {"key": "CUSTOM_EXTRACTION_INSTRUCTIONS", "group": "extraction", "type": "text",
      "label": "Дополнительные инструкции извлечения",

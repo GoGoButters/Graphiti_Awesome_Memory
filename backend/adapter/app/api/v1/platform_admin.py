@@ -249,3 +249,46 @@ async def delete_profile(profile_id: str, delete_data: bool = False, _: str = De
     await store.delete_profile(profile_id)
     auth.invalidate_profile_cache()
     return {"ok": True, "backup": backup_name}
+
+
+# --------------------------------------------------------------- routing
+
+class RouteTest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=20000)
+    # Unsaved descriptions from the form: {profile_id: description}; a draft child: {"__new__": "..."}
+    descriptions: Dict[str, str] = {}
+    draft_name: Optional[str] = None
+
+
+@router.post("/profiles/{profile_id}/route-test")
+async def route_test(profile_id: str, req: RouteTest, _: str = Depends(verify_jwt)):
+    """Where a record written with this (parent) profile's key would go. Writes nothing."""
+    from app.services import router as write_router
+
+    profile = await store.get_profile(profile_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Профиль не найден")
+    if profile.get("parent_id"):
+        profile = await store.get_profile(profile["parent_id"])
+    children = await store.children(profile["id"])
+    for c in children:
+        if c["id"] in req.descriptions:
+            c["description"] = req.descriptions[c["id"]]
+    if "__new__" in req.descriptions:
+        children.append({"id": "__new__", "group_id": "__new__", "name": req.draft_name or "Новый профиль",
+                         "description": req.descriptions["__new__"]})
+    if profile["id"] in req.descriptions:
+        profile["description"] = req.descriptions[profile["id"]]
+    if not children:
+        raise HTTPException(status_code=400, detail="У профиля нет дочерних: маршрутизировать некуда")
+    return await write_router.route(profile, children, req.text)
+
+
+@router.get("/profiles/{profile_id}/route-log")
+async def route_log(profile_id: str, limit: int = 50, _: str = Depends(verify_jwt)):
+    from app.services import memory_service
+
+    profile = await store.get_profile(profile_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Профиль не найден")
+    return {"items": await memory_service.route_log(profile["group_id"], max(1, min(limit, 200)))}

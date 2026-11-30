@@ -69,7 +69,7 @@ def apply(values: Dict[str, Any]) -> None:
         if k in values:
             setattr(settings, k, coerce(k, values[k]))
     model_keys = {MODEL_SLOTS[s][f] for s in MODEL_SLOTS for f in ("base_url", "api_key", "model")}
-    if any(before.get(k) != getattr(settings, k) for k in model_keys | {"LLM_MAX_TOKENS"}):
+    if any(before.get(k) != getattr(settings, k) for k in model_keys | {"LLM_MAX_TOKENS", "LLM_EDGE_MODEL"}):
         graphiti_client.configure()
     elif before.get("EPISODE_CONCURRENCY") != settings.EPISODE_CONCURRENCY:
         graphiti_client._episode_semaphore = None

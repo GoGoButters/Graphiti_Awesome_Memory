@@ -52,9 +52,84 @@ def require_models() -> None:
 async def process_episode(group_id: str, text: str, metadata: Dict[str, Any], pending_uuid: Optional[str]) -> None:
     """Background processing of one queued episode (also used by the retry loop)."""
     try:
+        if metadata.get("route"):
+            if await _route_episode(group_id, text, metadata, pending_uuid):
+                return
+            metadata = {k: v for k, v in metadata.items() if k != "route"}
         await graphiti_client.add_episode(group_id, text, metadata, pending_uuid=pending_uuid)
     except Exception as e:
         logger.error(f"Episode {pending_uuid} for {group_id} failed: {e}")
+
+
+async def _route_episode(group_id: str, text: str, metadata: Dict[str, Any], pending_uuid: Optional[str]) -> bool:
+    """
+    Split/route a parent's record into its family. Returns True when the record
+    was re-queued as routed parts (the original pending episode is then removed),
+    False when it should be processed in place unchanged.
+    """
+    from app.services import router
+
+    parent = await store.get_by_group(group_id)
+    children = await store.children(parent["id"]) if parent and not parent.get("parent_id") else []
+    if not children:
+        return False
+    decision = await router.route(parent, children, text)
+    await log_route(group_id, text, decision, metadata.get("written_by"))
+    parts = decision["parts"]
+    if len(parts) == 1 and parts[0]["group_id"] == group_id and parts[0]["text"] == text:
+        return False
+    base = {k: v for k, v in metadata.items() if k != "route"}
+    queued = []
+    for part in parts:
+        meta = dict(base, router_class=part["memory"])
+        if part["group_id"] != group_id:
+            meta["routed_from"] = group_id
+        uuid = await graphiti_client.save_pending_episode(part["group_id"], part["text"], meta)
+        if not uuid:
+            raise RuntimeError("could not queue a routed part")
+        queued.append((part["group_id"], part["text"], meta, uuid))
+    # The parts are durable now; the original record is no longer needed
+    if pending_uuid:
+        await graphiti_client.delete_pending_episode(group_id, text, pending_uuid)
+    for g, t, m, u in queued:
+        _spawn(process_episode(g, t, m, u))
+    return True
+
+
+async def log_route(group_id: str, text: str, decision: Dict[str, Any], written_by: Optional[str]) -> None:
+    import json
+
+    try:
+        await graphiti_client._driver.execute_query(
+            """
+            CREATE (l:RouteLog {group_id: $g, at: datetime(), written_by: $by, text: $text,
+                                parts_json: $parts, fallback: $fallback, ms: $ms})
+            """,
+            g=group_id, by=written_by, text=text[:2000],
+            parts=json.dumps([{"memory": p["memory"], "group_id": p["group_id"], "text": p["text"][:500]}
+                              for p in decision["parts"]], ensure_ascii=False),
+            fallback=decision.get("fallback"), ms=decision.get("ms", 0),
+        )
+    except Exception as e:
+        logger.warning(f"Route log failed: {e}")
+
+
+async def route_log(group_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+    import json
+
+    res = await graphiti_client._driver.execute_query(
+        """
+        MATCH (l:RouteLog {group_id: $g})
+        RETURN l.at AS at, l.text AS text, l.parts_json AS parts, l.fallback AS fallback, l.ms AS ms
+        ORDER BY l.at DESC LIMIT $limit
+        """,
+        g=group_id, limit=limit,
+    )
+    return [
+        {"at": r["at"].to_native().isoformat() if r["at"] is not None else None, "text": r["text"],
+         "parts": json.loads(r["parts"] or "[]"), "fallback": r["fallback"], "ms": r["ms"]}
+        for r in res.records
+    ]
 
 
 async def enqueue(group_id: str, text: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
