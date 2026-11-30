@@ -1,329 +1,118 @@
 <div align="center">
   <img src="logo.png" alt="Graphiti Logo" width="400"/>
 
-# Full-stack Graphiti Memory Platform
+# graphiti-memory
 
 </div>
 
-A production-ready dev setup for a Graphiti memory platform, featuring a FastAPI adapter, React Admin UI, and background worker.
+Self-hosted long-term memory for AI agents, built on [Graphiti](https://github.com/getzep/graphiti)
+temporal knowledge graphs. One container serves the web UI, a REST API and an MCP endpoint;
+Neo4j stores the graphs.
 
-## Architecture
+- **Profiles** — each memory is a profile with its own access key (`gm_…`). The same key works
+  for MCP and REST; the key decides which memories a client can reach.
+- **Child profiles** — a profile can have child memories (one level). A child's description says
+  what belongs there; the parent's key reads all of them in one search, and the parent's writes
+  are routed into the matching child by the server. A child's key reaches only the child. Give the
+  parent key to your main assistant and child keys to specialised agents (coding, 3D, research…).
+- **Temporal facts** — outdated facts are kept with their validity period; agents can ask for
+  history ("how was it before", "why did it stop working").
+- **Family layer** — entities of one family are linked (`SAME_AS`), so the parent's search follows
+  them across memories, and a new fact in one memory outdates a contradicting fact in another for
+  the parent's view.
+- **Everything configured in the UI** — models (main, edge/dedup, fast, embeddings, reranker),
+  extraction, search, maintenance; each model is checked live before it is saved and applied
+  without a restart.
+- **Backups** — full-fidelity archives (every node, relation, datetime and embedding), nightly
+  instance backups with rotation, restore that never deletes.
 
-- **Graphiti**: Python framework for episodic/temporal knowledge graphs (integrated in Adapter and Worker).
-- **Neo4j**: Graph database backend.
-- **Adapter**: FastAPI service providing `append`, `query`, and `summary` endpoints.
-- **Worker**: Redis + RQ background worker for async tasks.
-- **MCP Server**: OpenClaw/Claude integration via stdio transport for long-term memory.
-- **Frontend**: React Admin UI for visualization and management.
-- **Redis**: Message broker and cache.
-
-## Features
-
-- **Episodic Memory**: Store and retrieve user memories with temporal context.
-- **Graph Visualization**: Interactive 3D knowledge graph with degree-based node coloring (Red=Top1, Yellow=Top2, Green=Top3, Blue=Others).
-- **Admin Dashboard**: View user statistics, manage memories, and monitor system health.
-- **Background Processing**: Async task queue for heavy operations.
-- **Secure**: API Key authentication for API, JWT for Admin UI.
-- **OpenClaw MCP Ready**: 6 MCP tools for AI agents — memory append, query, recall context injection, episodes, stats, file cleanup.
-- **Memory Summarization**: Automatic summary generation with LLM (falls back to structured extraction if LLM unavailable).
-
-## Quick Setup
-
-### 1. Clone & Configure
+## Quick start
 
 ```bash
-git clone https://github.com/GoGoButters/Graphiti_Awesome_Memory.git
-cd Graphiti_Awesome_Memory
-
-# Configure secrets
-nano config.yml
-```
-
-Update `config.yml` with your API keys (LLM, Embeddings, Neo4j, etc.).
-
-### 2. Start Services
-
-```bash
-# Generate env files and start Docker containers
-bash scripts/generate_envs.sh
+git clone https://github.com/GoGoButters/Graphiti_Awesome_Memory.git graphiti-memory
+cd graphiti-memory
+cp .env.template .env          # set NEO4J_PASSWORD
 docker compose up -d --build
+docker logs graphiti 2>&1 | grep "SETUP TOKEN"
 ```
 
-That's it! Services will be available at:
+Open `http://<host>:8000`, enter the setup token (valid 15 minutes; an expired one is replaced by a
+new one in the log), set the admin password. Then:
 
-- **Adapter API**: <http://localhost:8000/docs>
-- **Admin UI**: <http://localhost:3000>
-- **Neo4j Browser**: <http://localhost:7474>
+1. **Настройки → Модели**: base URL, key and model for each slot, *Проверить*, *Сохранить*.
+   Any OpenAI-compatible endpoint works (LiteLLM, OpenRouter, vLLM, Ollama…). The main model must
+   support the Responses API; the reranker uses a `/rerank` endpoint (Jina/Cohere/llama.cpp style).
+2. **Профили → Новый профиль**: create a memory, copy its key and a ready config snippet for your
+   agent (Hermes, opencode, Claude Code, Codex, Cursor, VS Code, Gemini CLI, Windsurf, Claude
+   Desktop, curl).
+3. **+ Дочерний** on a profile: pick a preset or describe what the child holds; check the routing
+   with sample text before creating it.
 
-Ports are configurable via `.env`:
+Only bootstrap values live in `.env` (`NEO4J_PASSWORD`, ports, memory limits). Model settings in an
+optional `.env.app` seed the UI store on first start.
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `ADAPTER_PORT` | 8000 | Adapter API port |
-| `FRONTEND_PORT` | 3000 | Admin UI port |
-| `NEO4J_HTTP_PORT` | 7474 | Neo4j Browser port |
-| `NEO4J_BOLT_PORT` | 7687 | Neo4j Bolt port |
-| `REDIS_PORT` | 6379 | Redis port |
+Forgot the password: `docker exec -w /app graphiti python -m app.tools.profiles reset-password`,
+restart, take the new setup token from the log.
 
-## API Usage
+## Connecting agents
 
-All API endpoints use `X-API-KEY` header for authentication (default: `adapter-secret-api-key`).
+### MCP (streamable HTTP)
 
-### Append Memory
+URL `http://<host>:8000/mcp`, header `Authorization: Bearer gm_…`. Tools:
 
-Add a new memory episode for a user:
+| Tool | Purpose |
+|---|---|
+| `memory_recall(query, limit=8, history=false, memory="")` | Topics and facts for a query across the key's memories; `history=true` adds outdated facts with their validity period and source |
+| `memory_save(text, memory="")` | Save one fact; a parent's write is routed to the matching memory unless `memory` names one |
+| `memory_activity(days=3)` | What other agents recently wrote into these memories |
+| `memory_overview()` | The key's memories, what each holds, main topics |
 
-```bash
-curl -X POST http://<SERVER_IP>:8000/memory/append \
-  -H "Content-Type: application/json" \
-  -H "X-API-KEY: adapter-secret-api-key" \
-  -d '{"user_id":"user123","text":"My name is Alice. I like robotics.","role":"user","metadata":{"source":"n8n"}}'
-```
+Tool descriptions list the key's memories and their descriptions, so the agent knows what is where
+without an extra call.
 
-**Response:**
+### REST
 
-```json
-{
-  "ok": true,
-  "id": "f3e92aaa-a6a9-4218-b8d6-6be7253925b7",
-  "created_ts": "2025-12-01T12:00:00.000000Z"
-}
-```
+Same key, `Authorization: Bearer gm_…` (or `X-API-KEY`):
 
-#### With File Metadata (Document RAG)
+| Endpoint | |
+|---|---|
+| `GET /v1/me` | Profile and reachable memories |
+| `POST /v1/memory` `{text, memory?}` | Save |
+| `POST /v1/search` `{query, limit, history, memory?}` | Facts + topics |
+| `GET /v1/activity?days=3` | Recent writes by others |
+| `GET /v1/overview` | Memories and topics |
+| `GET /v1/episodes?memory=&limit=` | Raw records |
 
-This feature is designed for **Document RAG** scenarios where you use an **external text extractor and chunking** (e.g., n8n, LangChain). By passing `file_name`, you link multiple chunks to a single source document.
+OpenAPI docs: `/docs`.
 
-```bash
-curl -X POST http://<SERVER_IP>:8000/memory/append \
-  -H "Content-Type: application/json" \
-  -H "X-API-KEY: adapter-secret-api-key" \
-  -d '{
-    "user_id":"user123",
-    "text":"Chunk #1 content...",
-    "metadata":{
-      "source":"n8n",
-      "file_name":"report_2024.pdf"
-    }
-  }'
-```
+### Legacy API
 
-This allows for bulk deletion of all chunks belonging to this file later.
+The pre-profile `/memory/append`, `/memory/query`, `/memory/users/{id}/episodes|profile` (with
+`user_id` = group id) still work with the old global `ADAPTER_API_KEY` (set it in `.env.app`) or with a
+profile key (then only that key's memories). Writes into a profile with children are routed, and a
+query on such a profile searches the whole family. Migrate clients to `/mcp` or `/v1` and remove
+`ADAPTER_API_KEY` to turn it off.
 
-### Query Memory
+## Maintenance tools
 
-Search user's memories using semantic search:
+Run inside the container (`docker exec -w /app graphiti python -m app.tools.<tool> …`):
 
-```bash
-curl -X POST http://<SERVER_IP>:8000/memory/query \
-  -H "Content-Type: application/json" \
-  -H "X-API-KEY: adapter-secret-api-key" \
-  -d '{"user_id":"user123","query":"What does Alice like?","limit":5}'
-```
+| Tool | |
+|---|---|
+| `profiles list / update / issue-key / reset-password` | Profile admin from the shell |
+| `audit_invalidations judge / apply / undo` | Re-judge outdated facts with the main model and reopen the ones still true (reversible) |
+| `migrate_routes classify / apply` | Move history of a parent memory into its children by the current routing (review the report first; resumable) |
 
-**Response:**
+`scripts/backup_roundtrip.py` exports, restores and compares archives (round-trip check, migration
+rehearsal); `scripts/smoke_platform.py` exercises a running instance end to end.
 
-```json
-{
-  "hits": [
-    {
-      "fact": "Alice likes robotics",
-      "score": 0.95,
-      "uuid": "edge-uuid-123",
-      "created_at": "2025-12-01T12:00:00+00:00",
-      "metadata": {
-        "file_name": null
-      }
-    }
-  ],
-  "total": 1,
-  "communities": [
-    {
-      "uuid": "community-uuid",
-      "name": "Alice's hobbies",
-      "summary": "Alice builds robots, attends a robotics club...",
-      "score": 0.81
-    }
-  ]
-}
-```
+## Backups
 
-`communities` holds up to `SEARCH_COMMUNITIES_LIMIT` matching topic clusters (see
-[Communities](#communities)); they come from the same search, at no extra LLM cost.
-Pass `"include_communities": false` to omit them.
-
-### Query Memory (Grouped by Source)
-
-Search user's memories and get results grouped by source (files vs conversation):
-
-```bash
-curl -X POST http://<SERVER_IP>:8000/memory/query/grouped \
-  -H "Content-Type: application/json" \
-  -H "X-API-KEY: adapter-secret-api-key" \
-  -d '{"user_id":"user123","query":"What medical tests were done?","limit":10}'
-```
-
-**Response:**
-
-```json
-{
-  "groups": [
-    {
-      "source_type": "file",
-      "source_name": "mri_results.pdf",
-      "facts": [
-        {"fact": "MRI shows dystrophic changes...", "score": 0.95, ...}
-      ]
-    },
-    {
-      "source_type": "conversation",
-      "source_name": null,
-      "facts": [
-        {"fact": "User mentioned headaches...", "score": 0.85, ...}
-      ]
-    }
-  ],
-  "total_facts": 5
-}
-```
-
-This endpoint is useful for AI agents that need to understand where each fact came from.
-
-### Generate Summary
-
-Create a summary of user's memories:
-
-```bash
-curl -X POST http://<SERVER_IP>:8000/memory/summary \
-  -H "Content-Type: application/json" \
-  -H "X-API-KEY: adapter-secret-api-key" \
-  -d '{"user_id":"user123"}'
-```
-
-**Response (LLM available):**
-```json
-{"summary": "Alice is a robotics engineer living in Berlin..."}
-```
-
-**Response (fallback — LLM unavailable):**
-```
-Memory Summary for alice
-
-Total episodes: 3
-Sources: chat, n8n
-
-Recent memories:
-- My name is Alice. I like robotics....
-- I live in Berlin and work as an engineer....
-```
-
-### Delete File (Bulk Cleanup)
-
-Delete all episodes and orphaned entities associated with a specific file:
-
-```bash
-curl -X DELETE "http://<SERVER_IP>:8000/memory/files?user_id=user123&file_name=report_2024.pdf" \
-  -H "X-API-KEY: adapter-secret-api-key"
-```
-
-This is useful for re-indexing documents or removing outdated knowledge.
-
-### Get User Episodes
-
-Retrieve user's recent episodes with optional limit:
-
-```bash
-curl -H "X-API-KEY: adapter-secret-api-key" \
-  "http://<SERVER_IP>:8000/memory/users/user123/episodes?limit=10"
-```
-
-**Response:**
-
-```json
-{
-  "episodes": [
-    {
-      "created_at": "2025-12-01T12:00:00+00:00",
-      "source": "n8n (user)",
-      "content": "My name is Alice. I like robotics."
-    }
-  ],
-  "total": 1
-}
-```
-
-### Admin Endpoints (JWT Authentication)
-
-Admin endpoints require JWT token obtained by logging into the Admin UI at `http://<SERVER_IP>:3000`.
-
-#### User Management
-
-- `GET /admin/users` - List all users with episode counts
-- `GET /admin/users/{user_id}/graph?limit=300` - Top-N entities by degree and the edges between them (`limit` 10–`GRAPH_MAX_NODES`); response includes `total_nodes`, `total_edges`, `truncated`
-- `GET /admin/users/{user_id}/episodes?limit=N` - Get user episodes (admin)
-- `DELETE /admin/users/{user_id}` - Delete user and all data (scoped by exact `group_id`)
-
-#### Communities & Consolidation
-
-- `GET /admin/users/{user_id}/communities` - Topic clusters with summaries (largest first)
-- `POST /admin/users/{user_id}/communities/build` - Full rebuild of this user's communities in background (fast model, no budget)
-- `GET /admin/users/{user_id}/communities/status` - Manual job status (`idle|running|done|error`), stored count, `full_built_at`, `build_in_progress`, `drafts_done/drafts_total`, last nightly report
-- `GET /admin/users/{user_id}/communities/{uuid}/members?limit=300` - Community members in graph format
-- `POST /admin/communities/backfill?budget=1000` - Run the nightly community pass now for all groups (`budget=0` = unlimited)
-- `POST /admin/consolidate` - Run the nightly consolidation now
-
-#### File Management
-
-- `GET /admin/users/{user_id}/files` - List user files and chunk counts
-- `DELETE /admin/users/{user_id}/files?file_name=...` - Delete all chunks for a file
-- `DELETE /admin/episodes/{episode_uuid}` - Delete specific episode
-
-#### Backup & Restore
-
-- `GET /admin/users/{user_id}/backup` - Create and download backup (`.tar.gz` with episodes, entities, edges)
-- `POST /admin/users/restore` - Upload and restore backup file
-  - Supports restoring to different user ID
-  - **Safe MERGE mode** - never deletes existing data, only adds/updates
-  - Handles UTF-8 properly for all languages
-
-#### Reprocessing (Graph Rebuild)
-
-- `POST /admin/reprocess/{user_id}` - Reprocess episodes to rebuild Entity nodes
-- `POST /admin/reprocess-all` - Reprocess all users
-  - **Safe mode** - does NOT delete episodes, only creates Entity nodes
-  - Useful after Graphiti updates or to fix missing graph data
-  - May create duplicate episodes (can be cleaned later if needed)
-
-### Memory Features
-
-- `POST /memory/append/bulk` — `{user_id, items: [{text, metadata}]}` (≤200 items), ingested with graphiti `add_episode_bulk`; failed batches fall back to the per-episode retry queue
-- `POST /memory/query` accepts `include_invalid` (default: superseded/expired facts are hidden), `search_mode` (`hybrid` | `node_distance`) and `center_node_uuid` (default center for `node_distance`: the user's most connected entity)
-- `GET /memory/users/{user_id}/profile` — graph-based profile without an LLM call (community summaries, else top entities)
-- Trivial acknowledgements (`ok`, `спасибо`, `👍`, < 4 chars) are not sent to LLM extraction; `/append` returns `id: "skipped"`
-- Pending episodes carry `status` (`pending|processing|failed`) and `attempts`; after `EPISODE_MAX_ATTEMPTS` they are marked `failed`
-
-Settings (env, defaults in `backend/adapter/app/core/config.py`):
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `GRAPH_DEFAULT_NODES` / `GRAPH_MAX_NODES` | 300 / 3000 | Graph view node limit |
-| `LLM_REASONING_EFFORT` | `low` | Injected for the main model on the Responses API (`""` disables) |
-| `LLM_MAX_TOKENS` | 16384 | Output token budget |
-| `EPISODE_MAX_ATTEMPTS` / `EPISODE_CONCURRENCY` / `EPISODE_RETRY_AFTER_MINUTES` | 3 / 4 / 30 | Episode processing queue |
-| `SEARCH_EXCLUDE_INVALID` | `true` | Hide superseded facts |
-| `SEARCH_RECENCY_WEIGHT` / `SEARCH_RECENCY_HALF_LIFE_DAYS` | 0.15 / 180 | Recency blend in ranking (0 disables) |
-| `SKIP_TRIVIAL_MESSAGES` | `true` | Skip extraction for acknowledgements |
-| `CONSOLIDATION_ENABLED` / `CONSOLIDATION_HOUR_UTC` | `true` / 3 | Nightly maintenance |
-| `CONSOLIDATION_DELETE_ORPHANS` | `false` | Delete entities no episode mentions (reported otherwise) |
-| `CONSOLIDATION_COMMUNITIES` | `true` | Nightly community pass: incremental update + due full builds |
-| `COMMUNITY_NIGHTLY_LLM_BUDGET` | 1000 | Fast-model calls per night for communities (0 = unlimited) |
-| `COMMUNITY_MIN_SIZE` | 3 | Smaller clusters join a neighbouring community or wait |
-| `COMMUNITY_FULL_REBUILD_DAYS` | 7 | Full rebuild interval (only if the group got new episodes) |
-| `COMMUNITY_RESUMMARY_GROWTH` | 0.3 | Rebuild a community summary from scratch after 30% growth |
-| `COMMUNITY_SUMMARY_MAX_MEMBERS` | 200 | Most connected members fed into a summary |
-| `COMMUNITY_UPDATE_BATCH` | 10 | Changed members folded into a summary per LLM call |
-| `COMMUNITY_LLM_CONCURRENCY` | 8 | Parallel fast-model calls during builds |
-| `SEARCH_COMMUNITIES_LIMIT` | 2 | Topics returned with `/memory/query` |
+**Настройки → Бэкапы**: create, download (one memory or the whole instance), restore. Nightly
+instance backups go to `BACKUP_DIR` (`./backups` on the host), newest `BACKUP_KEEP` kept.
+Archive format 2: `metadata.json`, `nodes.jsonl`, `rels.jsonl`; datetimes are typed, so a restore is
+identical to the source. Restore MERGEs and never deletes; restoring one memory under a new id
+rewrites its uuids. Format 1 archives are still restorable (MENTIONS links are rebuilt).
 
 ### Communities
 
@@ -367,119 +156,23 @@ returns the largest topics as an overview.
 | Nightly incremental update | ≈ 1 per changed community (+ new clusters), typically 10–40 per night |
 | Search / profile | 0 (no LLM) |
 
-## OpenClaw MCP Integration
-
-Graphiti ships with a ready-to-use MCP server for OpenClaw and Claude Desktop.
-
-### Configuration
-
-Add to your OpenClaw MCP config:
-
-```json
-{
-  "mcpServers": {
-    "graphiti-memory": {
-      "command": "python3",
-      "args": ["mcp_server/graphiti_mcp.py"],
-      "env": {
-        "GRAPHITI_API_BASE_URL": "http://localhost:8000",
-        "GRAPHITI_API_KEY": "adapter-secret-api-key"
-      }
-    }
-  }
-}
-```
-
-### MCP Tools
-
-| Tool | Description |
-|------|-------------|
-| `graphiti_append_memory` | Store a fact in the user's knowledge graph |
-| `graphiti_query_memory` | Semantic search across user memories |
-| `graphiti_recall_context` | Retrieve relevant memories (topics + facts) formatted as conversation context |
-| `graphiti_get_profile` | Overview of a user's memory grouped by topic (communities) |
-| `graphiti_get_episodes` | View episode history for a user |
-| `graphiti_get_user_stats` | Get memory statistics for a user |
-| `graphiti_delete_file` | Delete all facts from a source file |
-
-### How It Works
-
-1. **Before responding**: OpenClaw calls `graphiti_recall_context` with the user's query
-2. **Memory injection**: Relevant facts are injected into the agent's context
-3. **After responding**: OpenClaw saves important new facts via `graphiti_append_memory`
-4. **Across sessions**: Facts persist in Neo4j and are retrieved via semantic search
-
-See `mcp_server/system_prompt.md` for the full OpenClaw system prompt.
-
-## Performance Optimization
-
-### Dual-Model Strategy
-
-The platform uses a **dual-model strategy** for optimal performance:
-
-- **Main LLM** (`llm`): Used for high-quality fact extraction (20% of operations)
-- **Fast LLM** (`llm_fast`): Used for simple operations like deduplication and validation (80% of operations)
-
-This provides **5-10x speedup** without sacrificing accuracy.
-
-#### Configuration
-
-Configure both models in `config.yml`:
-
-```yaml
-llm:
-  base_url: http://your-server:4000/v1
-  api_key: your-key
-  model: qwen2.5-32b-instruct  # Reasoning model for quality
-
-llm_fast:
-  base_url: http://your-server:4000/v1
-  api_key: your-key
-  model: qwen2.5:7b  # Fast non-reasoning model
-
-# Optional: Reranker for improved search relevance
-reranker:
-  base_url: http://your-reranker:8080/v1
-  api_key: your-key
-  model: jina-reranker-v2
-```
-
-#### Concurrency Tuning
-
-The platform supports up to 100 concurrent LLM operations (default: 10). This is configured via `SEMAPHORE_LIMIT` in `docker-compose.yml`.
-
-For local LLM servers that support high concurrency, you can increase this limit:
-
-```yaml
-environment:
-  - SEMAPHORE_LIMIT=100  # Increase for faster processing
-```
-
-**Recommendation**: Start with 50-100 for local servers, 10-20 for API providers with rate limits.
 
 ## Development
 
-### Directory Structure
-
-- `backend/adapter`: FastAPI application.
-- `worker`: Background worker.
-- `frontend`: React Admin UI.
-- `mcp_server`: OpenClaw/Claude MCP integration.
-- `infra`: Infrastructure config (Nginx).
-
-### Running Tests
-
-```bash
-make test
+```
+backend/adapter/app/   FastAPI app: api/v1 (public, platform_admin, admin, memory), services, tools
+frontend/              React + Vite + Tailwind admin UI (built into the image)
+scripts/               backup round-trip and smoke tests
+Dockerfile             single image: UI + API + MCP
 ```
 
-## Security Notes
+Tests: `cd backend/adapter && python -m pytest` (no Neo4j or models needed).
 
-- **Secrets**: In production, use a secret manager (Vault, K8s Secrets) instead of `.env` files.
-- **Auth**:
-  - Adapter uses API Key (`X-API-KEY`).
-  - Admin UI uses JWT (Login with credentials from `config.yml`).
-- **Network**: Ensure Neo4j and Redis ports are not exposed to the public internet in production.
+## Security notes
+
+- Neo4j listens on loopback only; reach it over an SSH tunnel.
+- Profile keys and the admin password are stored as hashes; model API keys are never sent back to
+  the UI. Put the UI behind HTTPS (reverse proxy) when it leaves the LAN.
 
 ## Support the Project
 
