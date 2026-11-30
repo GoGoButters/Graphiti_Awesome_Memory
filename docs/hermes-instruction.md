@@ -20,21 +20,14 @@
 
 ## Подключение (замени текущее подключение graphiti)
 
-`~/.hermes/.env`:
-```
-GRAPHITI_MEMORY_KEY=<ключ от Вадима>
-```
-
-`~/.hermes/config.yaml`, в `mcp_servers` — вместо старого graphiti / graphiti_memory:
-```yaml
-mcp_servers:
-  graphiti-memory:
-    url: "http://192.168.1.107:8001/mcp"
-    headers:
-      Authorization: "Bearer ${GRAPHITI_MEMORY_KEY}"
-```
-Старое подключение (stdio `graphiti_mcp.py` / `mcp__graphiti_memory__*`) удали или поставь
-`enabled: false`. Затем `/reload-mcp` и проверь, что видны 4 инструмента ниже.
+Вадим пришлёт файл `sniplet.txt` с готовым блоком для `~/.hermes/config.yaml` и ключом для
+`~/.hermes/.env`. Сделай по нему:
+1. Ключ — в `~/.hermes/.env` (права 600), в `config.yaml` только ссылка `${GRAPHITI_MEMORY_KEY}`.
+   Ключ никуда больше не копируй и в память не записывай.
+2. Блок `graphiti-memory` — в `mcp_servers` файла `~/.hermes/config.yaml`.
+3. Старое подключение (stdio `graphiti_mcp.py` / инструменты `mcp__graphiti_memory__*`) удали или
+   поставь ему `enabled: false`.
+4. `/reload-mcp` и проверь, что видны 4 инструмента ниже.
 
 ## Инструменты
 
