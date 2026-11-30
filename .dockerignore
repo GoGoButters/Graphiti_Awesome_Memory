@@ -7,4 +7,6 @@
 edges.json
 entities.json
 backup_repair
+backups
 *.tar.gz
+.env*

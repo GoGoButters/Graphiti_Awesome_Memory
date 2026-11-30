@@ -1,13 +1,20 @@
+# graphiti-memory: Neo4j + one app container (web UI, REST /v1, MCP /mcp).
+#
+#   docker compose up -d --build
+#   docker logs graphiti | grep "SETUP TOKEN"     # first start: set the admin password in the UI
+#
+# Everything else (models, keys, profiles) is configured in the web UI.
+
 services:
   neo4j:
     image: ${NEO4J_IMAGE:-neo4j:5.26.0}
     container_name: graphiti-neo4j
+    # Loopback only: reach them over an SSH tunnel, never from the LAN
     ports:
-      # Loopback only: reach them over an SSH tunnel, never from the LAN
       - "127.0.0.1:${NEO4J_HTTP_PORT:-7474}:7474"
       - "127.0.0.1:${NEO4J_BOLT_PORT:-7687}:7687"
     environment:
-      - NEO4J_AUTH=${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-password}
+      - NEO4J_AUTH=${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:?set NEO4J_PASSWORD in .env}
       - NEO4J_server_memory_heap_initial__size=${NEO4J_HEAP:-512m}
       - NEO4J_server_memory_heap_max__size=${NEO4J_HEAP:-512m}
       - NEO4J_server_memory_pagecache_size=${NEO4J_PAGECACHE:-256m}
@@ -24,72 +31,32 @@ services:
       timeout: 5s
       retries: 5
 
-  redis:
-    image: redis:7-alpine
-    container_name: graphiti-redis
+  graphiti:
+    build: .
+    image: graphiti-memory:latest
+    container_name: graphiti
     restart: always
     ports:
-      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
-    volumes:
-      - graphiti_redis_data:/data
-    security_opt:
-      - apparmor:unconfined
-
-  adapter:
-    build:
-      context: ./backend/adapter
-    container_name: graphiti-adapter
-    restart: always
-    mem_limit: ${ADAPTER_MEM_LIMIT:-768m}
-    memswap_limit: ${ADAPTER_MEM_LIMIT:-768m}
-    ports:
-      - "${ADAPTER_PORT:-8000}:8000"
+      - "${GRAPHITI_PORT:-8000}:8000"
     environment:
-      # Increase concurrent LLM operations for faster processing
-      # Default is ~10, we set to 20 to balance speed and rate limits
+      - NEO4J_URI=bolt://neo4j:7687
+      - NEO4J_USER=${NEO4J_USER:-neo4j}
+      - NEO4J_PASSWORD=${NEO4J_PASSWORD}
       - SEMAPHORE_LIMIT=20
+    # Optional: model settings to seed the UI store on first start, and the
+    # legacy ADAPTER_API_KEY for pre-profile clients
     env_file:
-      - .env.adapter
+      - path: .env.app
+        required: false
+    mem_limit: ${GRAPHITI_MEM_LIMIT:-768m}
+    memswap_limit: ${GRAPHITI_MEM_LIMIT:-768m}
     volumes:
-      # Nightly instance backups (BACKUP_DIR)
       - ${BACKUP_HOST_DIR:-./backups}:/backups
     security_opt:
       - apparmor:unconfined
     depends_on:
       neo4j:
         condition: service_healthy
-      redis:
-        condition: service_started
-
-  worker:
-    build:
-      context: .
-      dockerfile: worker/Dockerfile
-    container_name: graphiti-worker
-    restart: always
-    env_file:
-      - .env.worker
-    security_opt:
-      - apparmor:unconfined
-    depends_on:
-      - redis
-      - adapter
-
-  frontend:
-    build:
-      context: .
-      dockerfile: frontend/Dockerfile
-    container_name: graphiti-frontend
-    restart: always
-    ports:
-      - "${FRONTEND_PORT:-3000}:8080"
-    env_file:
-      - ./frontend/.env
-    security_opt:
-      - apparmor:unconfined
-    depends_on:
-      - adapter
 
 volumes:
   graphiti_neo4j_data:
-  graphiti_redis_data:

@@ -16,3 +16,4 @@ entities.json
 # OpenChamber plans
 .opencode/
 backups/
+.env.app

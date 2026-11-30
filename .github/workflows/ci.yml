@@ -19,11 +19,6 @@ jobs:
           NEO4J_AUTH: neo4j/password
           NEO4J_PLUGINS: '["apoc"]'
         options: --health-cmd "cypher-shell -u neo4j -p password 'RETURN 1'" --health-interval 10s --health-timeout 5s --health-retries 5
-      redis:
-        image: redis:alpine
-        ports:
-          - 6379:6379
-        options: --health-cmd "redis-cli ping" --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
     - uses: actions/checkout@v3
     
@@ -43,7 +38,6 @@ jobs:
         NEO4J_USER: neo4j
         NEO4J_PASSWORD: password
         GRAPHITI_URL: http://localhost:8000
-        REDIS_URL: redis://localhost:6379/0
         LLM_BASE_URL: https://api.openai.com/v1
         LLM_API_KEY: sk-test
         LLM_MODEL: gpt-4o-mini
@@ -54,9 +48,6 @@ jobs:
         RERANKER_API_KEY: sk-test
         RERANKER_MODEL: reranker-001
         ADAPTER_API_KEY: test-key
-        JWT_SECRET: test-secret
-        ADMIN_USERNAME: admin
-        ADMIN_PASSWORD: password
         LLM_FAST_BASE_URL: https://api.openai.com/v1
         LLM_FAST_API_KEY: sk-test
       run: |
