@@ -254,6 +254,21 @@ async def _attach_sources(facts: List[Dict[str, Any]], hits) -> List[Dict[str, A
 
 # --------------------------------------------------------------- activity
 
+_TYPED_HEADER = re.compile(r"^\[\w+\]\s*\S+\s*\|\s*проект:\s*(?P<project>[^|]+)\|\s*тип:\s*(?P<kind>\w+)")
+
+
+def _headline(content: str) -> str:
+    """First meaningful line; typed records ("[code] date | проект: X | тип: Y") get "X (Y): <next line>"."""
+    lines = [l.strip() for l in content.strip().splitlines() if l.strip()]
+    if not lines:
+        return ""
+    m = _TYPED_HEADER.match(lines[0])
+    if m and len(lines) > 1:
+        body = re.sub(r"^\w+:\s*", "", lines[1])
+        return f"{m['project'].strip()} ({m['kind']}): {body}"
+    return lines[0]
+
+
 async def activity(ctx: ProfileContext, days: int = 3, limit: int = 30) -> List[Dict[str, Any]]:
     """Recent episodes in the reachable memories written by someone else."""
     since = datetime.now(timezone.utc) - timedelta(days=max(1, min(days, 90)))
@@ -272,7 +287,7 @@ async def activity(ctx: ProfileContext, days: int = 3, limit: int = 30) -> List[
     out = []
     for r in res.records:
         t = r["t"].to_native() if hasattr(r["t"], "to_native") else r["t"]
-        first = (r["c"] or "").strip().splitlines()[0] if r["c"] else ""
+        first = _headline(r["c"] or "")
         out.append({
             "at": t.isoformat() if t else None,
             "memory": ctx.name_of(r["g"]),

@@ -100,3 +100,12 @@ def test_same_thing_guard():
     assert not same_thing("Xray 26.7.28", "xray 26.3.27", 0.99)
     assert not same_thing("deepseek-v4-pro", "deepseek-v4-flash", 0.962)
     assert not same_thing("Москва", "MOSCOW", 0.963)
+
+
+def test_activity_headline():
+    from app.services.memory_service import _headline
+
+    typed = "[code] 2026-11-30 | проект: graphiti-memory | тип: result\nСделано: бэкап переписан\nПроверено: тесты"
+    assert _headline(typed) == "graphiti-memory (result): бэкап переписан"
+    assert _headline("2026-11-29: Hermes переведён на opencode-go\nещё") == "2026-11-29: Hermes переведён на opencode-go"
+    assert _headline("") == ""
