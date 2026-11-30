@@ -1,46 +1,65 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import apiClient from '../api/apiClient';
-import GitHubButton from '../components/GitHubButton';
+import { login } from '../api/setup';
+import { Input, Button, Card } from '../components/ui';
+import { Lock } from 'lucide-react';
 
 export default function Login() {
-    const [username, setUsername] = useState('');
-    const [password, setPassword] = useState('');
-    const navigate = useNavigate();
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const navigate = useNavigate();
 
-    const handleLogin = async (e: React.FormEvent) => {
-        e.preventDefault();
-        try {
-            const response = await apiClient.post('/admin/login', { username, password });
-            localStorage.setItem('token', response.data.access_token);
-            navigate('/');
-        } catch (error) {
-            alert('Login failed');
-        }
-    };
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await login(password);
+      localStorage.setItem('token', res.access_token);
+      navigate('/');
+    } catch (err: any) {
+      const status = err.response?.status;
+      if (status === 409) {
+        navigate('/setup');
+        return;
+      }
+      if (status === 429) {
+        setError('Слишком много попыток. Подождите.');
+      } else if (status === 401) {
+        setError('Неверный пароль');
+      } else {
+        setError(err.response?.data?.detail || 'Ошибка входа');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
 
-    return (
-        <>
-            <GitHubButton />
-            <div className="flex items-center justify-center min-h-screen bg-gray-900 p-4">
-                <form onSubmit={handleLogin} className="w-full max-w-md p-6 sm:p-8 bg-gray-800 rounded-lg shadow-xl border border-gray-700">
-                    <h1 className="mb-6 text-xl sm:text-2xl font-bold text-white text-center">Graphiti Awesome Memory</h1>
-                    <input
-                        className="w-full p-3 mb-4 bg-gray-700 border border-gray-600 rounded text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        placeholder="Username"
-                        value={username}
-                        onChange={e => setUsername(e.target.value)}
-                    />
-                    <input
-                        className="w-full p-3 mb-6 bg-gray-700 border border-gray-600 rounded text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        type="password"
-                        placeholder="Password"
-                        value={password}
-                        onChange={e => setPassword(e.target.value)}
-                    />
-                    <button className="w-full p-3 text-white bg-blue-600 rounded hover:bg-blue-700 transition-colors font-medium">Login</button>
-                </form>
-            </div>
-        </>
-    );
+  return (
+    <div className="min-h-screen flex items-center justify-center p-4">
+      <Card className="w-full max-w-sm p-6 space-y-4">
+        <div className="text-center">
+          <div className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-primary/10 text-primary mb-3">
+            <Lock size={20} />
+          </div>
+          <h1 className="text-lg font-semibold">graphiti-memory</h1>
+          <p className="text-sm text-muted-foreground mt-1">Введите пароль администратора</p>
+        </div>
+        <form onSubmit={handleSubmit} className="space-y-3">
+          <Input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Пароль"
+            autoFocus
+            error={error || undefined}
+          />
+          <Button type="submit" className="w-full" loading={loading}>
+            Войти
+          </Button>
+        </form>
+      </Card>
+    </div>
+  );
 }

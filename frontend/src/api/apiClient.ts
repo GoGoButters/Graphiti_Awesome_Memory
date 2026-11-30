@@ -1,30 +1,35 @@
 import axios from 'axios';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
-
 const apiClient = axios.create({
-    baseURL: API_BASE_URL,
+  baseURL: '',
 });
 
+// Attach JWT for /admin calls
 apiClient.interceptors.request.use((config) => {
-    const token = localStorage.getItem('token');
-    if (token) {
-        config.headers.Authorization = `Bearer ${token}`;
-    }
-    return config;
+  const token = localStorage.getItem('token');
+  if (token && config.url?.startsWith('/admin')) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
 });
 
-// Add response interceptor to handle auth errors
+// Handle 401 from /admin (except login/setup)
 apiClient.interceptors.response.use(
-    (response) => response,
-    (error) => {
-        // If token expired or invalid, logout and redirect to login
-        if (error.response && (error.response.status === 401 || error.response.status === 403)) {
-            localStorage.removeItem('token');
-            window.location.href = '/login';
-        }
-        return Promise.reject(error);
+  (response) => response,
+  (error) => {
+    const status = error.response?.status;
+    const url = error.config?.url || '';
+    if (
+      status === 401 &&
+      url.startsWith('/admin') &&
+      !url.includes('/admin/login') &&
+      !url.includes('/admin/setup')
+    ) {
+      localStorage.removeItem('token');
+      window.location.href = '/login';
     }
+    return Promise.reject(error);
+  }
 );
 
 export default apiClient;

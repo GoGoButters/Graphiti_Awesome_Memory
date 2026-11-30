@@ -1,68 +1,64 @@
-import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { ThemeProvider } from './contexts/ThemeContext';
-import GitHubButton from './components/GitHubButton';
-import Dashboard from './pages/Dashboard';
-import UserGraph from './pages/UserGraph';
-import UserEpisodes from './pages/UserEpisodes';
-import UserFiles from './pages/UserFiles';
-import UserCommunities from './pages/UserCommunities';
+import Layout from './components/Layout';
 import Login from './pages/Login';
+import Setup from './pages/Setup';
+import Profiles from './pages/Profiles';
+import ProfileNew from './pages/ProfileNew';
+import ProfileView from './pages/ProfileView';
+import Settings from './pages/Settings';
 
 const PrivateRoute = ({ children }: { children: JSX.Element }) => {
-    const token = localStorage.getItem('token');
-    return token ? children : <Navigate to="/login" />;
-};
-
-const Layout = ({ children }: { children: React.ReactNode }) => {
-    const location = useLocation();
-    const isLoginPage = location.pathname === '/login';
-
-    return (
-        <div className="min-h-screen bg-gray-50 dark:bg-gray-900 transition-colors">
-            {!isLoginPage && <GitHubButton />}
-            {children}
-        </div>
-    );
+  const token = localStorage.getItem('token');
+  return token ? children : <Navigate to="/login" />;
 };
 
 function App() {
-    return (
-        <ThemeProvider>
-            <Router>
-                <Layout>
-                    <Routes>
-                        <Route path="/login" element={<Login />} />
-                        <Route path="/" element={
-                            <PrivateRoute>
-                                <Dashboard />
-                            </PrivateRoute>
-                        } />
-                        <Route path="/users/:userId/graph" element={
-                            <PrivateRoute>
-                                <UserGraph />
-                            </PrivateRoute>
-                        } />
-                        <Route path="/users/:userId/episodes" element={
-                            <PrivateRoute>
-                                <UserEpisodes />
-                            </PrivateRoute>
-                        } />
-                        <Route path="/users/:userId/communities" element={
-                            <PrivateRoute>
-                                <UserCommunities />
-                            </PrivateRoute>
-                        } />
-                        <Route path="/users/:userId/files" element={
-                            <PrivateRoute>
-                                <UserFiles />
-                            </PrivateRoute>
-                        } />
-                    </Routes>
-                </Layout>
-            </Router>
-        </ThemeProvider>
-    );
+  return (
+    <ThemeProvider>
+      <Router>
+        <Layout>
+          <Routes>
+            <Route path="/login" element={<Login />} />
+            <Route path="/setup" element={<Setup />} />
+            <Route
+              path="/"
+              element={
+                <PrivateRoute>
+                  <Profiles />
+                </PrivateRoute>
+              }
+            />
+            <Route
+              path="/profiles/new"
+              element={
+                <PrivateRoute>
+                  <ProfileNew />
+                </PrivateRoute>
+              }
+            />
+            <Route
+              path="/profiles/:id"
+              element={
+                <PrivateRoute>
+                  <ProfileView />
+                </PrivateRoute>
+              }
+            />
+            <Route
+              path="/settings"
+              element={
+                <PrivateRoute>
+                  <Settings />
+                </PrivateRoute>
+              }
+            />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Layout>
+      </Router>
+    </ThemeProvider>
+  );
 }
 
 export default App;
-

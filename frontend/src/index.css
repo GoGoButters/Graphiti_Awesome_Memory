@@ -2,13 +2,89 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Flexoki Light */
 :root {
-  font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
+  --background: #FFFCF0;
+  --surface: #F2F0E5;
+  --surface-elevated: #E6E4D9;
+  --foreground: #100F0C;
+  --foreground-secondary: #34332D;
+  --muted: #6F6E69;
+  --muted-foreground: #878580;
+  --border: #CECDC3;
+  --border-subtle: #E6E4D9;
+  --primary: #205EA6;
+  --primary-foreground: #FFFCF0;
+  --accent: #205EA6;
+  --success: #46A759;
+  --warning: #BC5215;
+  --error: #AF3029;
+  --info: #205EA6;
+  --radius: 0.375rem;
+  --font-sans: "Fixel Text", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* Flexoki Dark */
+.dark {
+  --background: #100F0C;
+  --surface: #1A1915;
+  --surface-elevated: #24231D;
+  --foreground: #FFFCF0;
+  --foreground-secondary: #B6B4AC;
+  --muted: #878580;
+  --muted-foreground: #878580;
+  --border: #34332D;
+  --border-subtle: #24231D;
+  --primary: #7AA1F2;
+  --primary-foreground: #100F0C;
+  --accent: #7AA1F2;
+  --success: #89B973;
+  --warning: #E5A05C;
+  --error: #D14D41;
+  --info: #7AA1F2;
 }
 
 body {
   margin: 0;
   min-height: 100vh;
-  @apply bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100;
-  transition: background-color 0.3s, color 0.3s;
+  background-color: var(--background);
+  color: var(--foreground);
+  transition: background-color 0.15s, color 0.15s;
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+}
+
+/* Code / monospace */
+code, pre, kbd, samp {
+  font-family: var(--font-mono);
+}
+
+/* Focus ring */
+*:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* Selection */
+::selection {
+  background: color-mix(in srgb, var(--primary) 20%, transparent);
 }
