@@ -40,9 +40,7 @@ def _queries(driver):
     "method,args",
     [
         ("get_user_episodes", ("35145416",)),
-        ("get_user_files", ("35145416",)),
         ("delete_user", ("35145416",)),
-        ("delete_file_episodes", ("35145416", "doc.pdf")),
     ],
 )
 async def test_user_scoped_queries_use_exact_group_id(fake_driver, method, args):
@@ -64,8 +62,8 @@ async def test_user_scoped_queries_use_exact_group_id(fake_driver, method, args)
 @pytest.mark.asyncio
 async def test_stuck_episodes_skip_inflight_and_respect_attempts(fake_driver):
     fake_driver.execute_query.return_value = _records(
-        {"user_id": "u", "content": "a", "source": "s", "file_name": None, "uuid": "p1"},
-        {"user_id": "u", "content": "b", "source": "s", "file_name": None, "uuid": "p2"},
+        {"user_id": "u", "content": "a", "source": "s", "metadata_json": None, "uuid": "p1"},
+        {"user_id": "u", "content": "b", "source": "s", "metadata_json": None, "uuid": "p2"},
     )
     graphiti_client._inflight.add("p1")
     stuck = await graphiti_client.get_stuck_pending_episodes(minutes=30)
@@ -174,27 +172,14 @@ async def test_append_skips_trivial_and_passes_pending_uuid(mock_graphiti, overr
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         skipped = await ac.post("/memory/append", json={"user_id": "u", "text": "ок"})
         kept = await ac.post("/memory/append", json={"user_id": "u", "text": "Я работаю в Яндексе"})
+    import asyncio
+    from app.services import memory_service
+
+    await asyncio.gather(*memory_service._background)
     assert skipped.json()["id"] == "skipped"
     assert kept.json()["id"] == "pending-uuid"
     mock_graphiti.save_pending_episode.assert_awaited_once()
     assert mock_graphiti.add_episode.call_args.kwargs["pending_uuid"] == "pending-uuid"
-
-
-@pytest.mark.asyncio
-async def test_bulk_append(mock_graphiti, override_dependencies):
-    payload = {
-        "user_id": "u",
-        "items": [
-            {"text": "chunk one of the file", "metadata": {"file_name": "a.txt"}},
-            {"text": "ok"},
-        ],
-    }
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        response = await ac.post("/memory/append/bulk", json=payload)
-    assert response.status_code == 200
-    assert response.json()["accepted"] == 1
-    assert response.json()["skipped"] == 1
-    mock_graphiti.add_episodes_bulk.assert_awaited_once()
 
 
 @pytest.mark.asyncio

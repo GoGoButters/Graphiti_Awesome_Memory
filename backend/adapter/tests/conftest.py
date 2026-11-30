@@ -30,7 +30,7 @@ def mock_graphiti():
     mock.run_community_maintenance = AsyncMock(return_value={})
     mock.get_community_members_graph = AsyncMock(return_value={"nodes": [], "edges": []})
     mock.delete_pending_episode = AsyncMock()
-    mock.delete_file_episodes = AsyncMock(return_value=True)
+    mock.models_configured = MagicMock(return_value=True)
     
     # Replace the actual client instance with our mock
     # We need to monkeypatch the module-level variable
@@ -56,13 +56,20 @@ def override_dependencies(mock_graphiti):
     Override FastAPI dependencies.
     """
     # Override API key dependency
-    app.dependency_overrides[get_api_key] = lambda: "test_key"
+    from app.core.auth import LegacyAccess
+
+    app.dependency_overrides[get_api_key] = lambda: LegacyAccess()
     
     # We also need to patch the graphiti_client used by the app.
     # Since it's a global imported instance, we can patch `app.api.v1.memory.graphiti_client`
     with pytest.MonkeyPatch.context() as m:
         m.setattr("app.api.v1.memory.graphiti_client", mock_graphiti)
         m.setattr("app.api.v1.admin.graphiti_client", mock_graphiti)
+        m.setattr("app.services.memory_service.graphiti_client", mock_graphiti)
+        fake_store = MagicMock()
+        fake_store.get_by_group = AsyncMock(return_value=None)
+        fake_store.children = AsyncMock(return_value=[])
+        m.setattr("app.api.v1.memory.store", fake_store)
         yield
     
     # Clean up

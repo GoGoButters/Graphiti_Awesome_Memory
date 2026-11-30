@@ -199,45 +199,6 @@ async def delete_episode(uuid: str, username: str = Depends(verify_jwt)):
         raise HTTPException(status_code=500, detail="Failed to delete episode")
 
 
-@router.post("/login")
-async def login(credentials: Dict[str, str]):
-    from app.core.config import settings
-    from app.core.auth import create_access_token
-
-    username = credentials.get("username")
-    password = credentials.get("password")
-
-    if username == settings.ADMIN_USERNAME and password == settings.ADMIN_PASSWORD:
-        token = create_access_token({"sub": username})
-        return {"access_token": token, "token_type": "bearer"}
-
-    raise HTTPException(status_code=401, detail="Invalid credentials")
-
-
-@router.get("/metrics")
-async def get_metrics(username: str = Depends(verify_jwt)):
-    return {"status": "ok", "queue_length": 0}
-
-
-@router.get("/users/{user_id}/files")
-async def get_user_files(user_id: str, username: str = Depends(verify_jwt)):
-    """Get list of files for a user"""
-    files = await graphiti_client.get_user_files(user_id)
-    return {"files": files, "total": len(files)}
-
-
-@router.delete("/users/{user_id}/files")
-async def delete_user_file(
-    user_id: str, file_name: str, username: str = Depends(verify_jwt)
-):
-    """Delete all chunks related to a file"""
-    success = await graphiti_client.delete_file_episodes(user_id, file_name)
-    if success:
-        return {"ok": True, "message": f"File {file_name} deleted successfully"}
-    else:
-        raise HTTPException(status_code=500, detail="Failed to delete file")
-
-
 def _backup_service():
     from app.services.backup_service import BackupService
 

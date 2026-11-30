@@ -13,20 +13,6 @@ class MemoryAppendResponse(BaseModel):
     id: str
     created_ts: datetime
 
-class MemoryBulkItem(BaseModel):
-    text: str
-    metadata: Optional[Dict[str, Any]] = {}
-
-class MemoryBulkAppendRequest(BaseModel):
-    user_id: str
-    items: List[MemoryBulkItem] = Field(..., min_length=1, max_length=200)
-
-class MemoryBulkAppendResponse(BaseModel):
-    ok: bool
-    accepted: int
-    skipped: int
-    created_ts: datetime
-
 class MemoryQueryRequest(BaseModel):
     user_id: str
     query: str
@@ -42,6 +28,7 @@ class MemoryQueryRequest(BaseModel):
 
 class CommunityHit(BaseModel):
     uuid: str
+    group_id: Optional[str] = None
     name: str
     summary: str
     score: Optional[float] = None
@@ -58,10 +45,6 @@ class MemoryQueryResponse(BaseModel):
     total: int
     communities: List[CommunityHit] = []
 
-class MemorySummaryRequest(BaseModel):
-    user_id: str
-    limit: int = 100
-
 class MemorySummaryResponse(BaseModel):
     summary: str
 
@@ -74,17 +57,6 @@ class UserStats(BaseModel):
 class AdminUsersResponse(BaseModel):
     users: List[UserStats]
     total: int
-
-class SourceGroup(BaseModel):
-    """Group of facts from a single source (file or conversation)"""
-    source_type: Literal["file", "conversation"] = "conversation"
-    source_name: Optional[str] = None  # file name if source_type is "file"
-    facts: List[MemoryHit]
-
-class GroupedMemoryQueryResponse(BaseModel):
-    """Search results grouped by source"""
-    groups: List[SourceGroup]
-    total_facts: int
 
 # Backup/Restore Schemas
 class BackupMetadata(BaseModel):

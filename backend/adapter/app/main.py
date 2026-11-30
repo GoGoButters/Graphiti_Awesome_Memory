@@ -4,7 +4,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
 from app.core.config import settings
-from app.api.v1 import memory, admin
+from app.api.v1 import memory, admin, platform_admin, public
 from datetime import datetime, timedelta, timezone
 import asyncio
 import logging
@@ -19,18 +19,11 @@ from app.services.graphiti_client import graphiti_client
 
 
 async def _retry_episode(ep: dict):
-    metadata = {"source": ep.get("source") or "User Input", "role": "user", "retry": True}
-    if ep.get("file_name"):
-        metadata["file_name"] = ep["file_name"]
-    try:
-        await graphiti_client.add_episode(
-            user_id=ep["user_id"],
-            text=ep["content"],
-            metadata=metadata,
-            pending_uuid=ep["uuid"],
-        )
-    except Exception as e:
-        logger.error(f"Retry of episode {ep.get('uuid')} failed: {e}")
+    from app.services.memory_service import process_episode
+
+    metadata = dict(ep.get("metadata") or {})
+    metadata.setdefault("source", "User Input")
+    await process_episode(ep["user_id"], ep["content"], metadata, ep["uuid"])
 
 
 async def retry_pending_episodes_loop():
@@ -95,8 +88,26 @@ async def backup_loop():
             logger.error(f"Nightly backup failed: {e}", exc_info=True)
 
 
+async def platform_startup():
+    """Settings, admin auth and profiles must be ready before requests are served."""
+    from app.core import auth
+    from app.services import settings_service
+    from app.services.backup_service import BackupService
+    from app.services.platform import store
+
+    await store.ensure_schema()
+    await settings_service.load()
+    await auth.init_admin()
+    created = await store.sync_groups(await BackupService(graphiti_client._driver).list_groups())
+    if created:
+        logger.info(f"Profiles created for existing memories: {created}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from app.mcp_server import mcp
+
+    await platform_startup()
     # Startup maintenance runs in background so the API is available immediately
     background = [
         asyncio.create_task(graphiti_client.run_startup_maintenance()),
@@ -106,7 +117,8 @@ async def lifespan(app: FastAPI):
         background.append(asyncio.create_task(consolidation_loop()))
     if settings.BACKUP_ENABLED:
         background.append(asyncio.create_task(backup_loop()))
-    yield
+    async with mcp.session_manager.run():
+        yield
     for task in background:
         task.cancel()
 
@@ -122,13 +134,9 @@ app = FastAPI(
 # Add validation error handler to log details
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request, exc):
-    logger.error(f"Validation error for {request.method} {request.url.path}")
-    logger.error(f"Request body: {await request.body()}")
-    logger.error(f"Validation errors: {exc.errors()}")
-    return JSONResponse(
-        status_code=422,
-        content={"detail": exc.errors(), "body": exc.body},
-    )
+    # The body is not logged: it may carry model API keys or profile keys
+    logger.warning(f"Validation error for {request.method} {request.url.path}: {exc.errors()}")
+    return JSONResponse(status_code=422, content={"detail": exc.errors()})
 
 # CORS
 app.add_middleware(
@@ -140,12 +148,52 @@ app.add_middleware(
 )
 
 # Routers
-app.include_router(memory.router, prefix="/memory", tags=["memory"])
+app.include_router(public.router, prefix="/v1", tags=["memory v1"])
+app.include_router(memory.router, prefix="/memory", tags=["legacy memory"])
+app.include_router(platform_admin.router, prefix="/admin", tags=["admin"])
 app.include_router(admin.router, prefix="/admin", tags=["admin"])
+
 
 @app.get("/health")
 async def health_check():
-    return {"status": "ok"}
+    return {"status": "ok", "configured": graphiti_client.models_configured()}
+
+
+def _install_mcp():
+    from app.mcp_server import mcp_routes
+
+    for route in mcp_routes():
+        app.router.routes.append(route)
+
+
+def _install_ui():
+    """Serve the built web UI (single-page app) from STATIC_DIR."""
+    import os
+    from fastapi import HTTPException
+    from fastapi.responses import FileResponse
+    from fastapi.staticfiles import StaticFiles
+
+    root = settings.STATIC_DIR
+    index = os.path.join(root, "index.html")
+    if not root or not os.path.isfile(index):
+        logger.info(f"No web UI at {root!r}, serving the API only")
+        return
+    if os.path.isdir(os.path.join(root, "assets")):
+        app.mount("/assets", StaticFiles(directory=os.path.join(root, "assets")), name="assets")
+    api_prefixes = ("v1/", "memory/", "admin/", "mcp", "docs", "redoc", "openapi.json", "health")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def spa(path: str):
+        if path.startswith(api_prefixes):
+            raise HTTPException(status_code=404)
+        candidate = os.path.realpath(os.path.join(root, path))
+        if path and candidate.startswith(os.path.realpath(root)) and os.path.isfile(candidate):
+            return FileResponse(candidate)
+        return FileResponse(index)
+
+
+_install_mcp()
+_install_ui()
 
 if __name__ == "__main__":
     import uvicorn

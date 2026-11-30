@@ -3,52 +3,60 @@ from typing import List
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
+    """
+    Bootstrap values (Neo4j, ports) come from the environment. Everything else
+    is managed in the web UI: values are stored in Neo4j and applied at runtime
+    (see app.services.settings_service, which overlays them onto this object).
+    Environment values of UI-managed fields only seed the store on first start.
+    """
+
     PROJECT_NAME: str = "graphiti-memory"
-    ENVIRONMENT: str = "development"
-    
-    # Neo4j
-    NEO4J_URI: str
-    NEO4J_USER: str
-    NEO4J_PASSWORD: str
-    
-    # Redis
-    REDIS_URL: str
-    
-    # LLM
-    LLM_BASE_URL: str
-    LLM_API_KEY: str
-    LLM_MODEL: str = "gpt-4o-mini"
-    
-    # Fast LLM (for simple operations like deduplication)
-    LLM_FAST_BASE_URL: str
-    LLM_FAST_API_KEY: str
-    LLM_FAST_MODEL: str = "qwen2.5:7b"
-    
+    ENVIRONMENT: str = "production"
+
+    # Neo4j (bootstrap)
+    NEO4J_URI: str = "bolt://neo4j:7687"
+    NEO4J_USER: str = "neo4j"
+    NEO4J_PASSWORD: str = "password"
+
+    # Legacy global key for the pre-profile /memory/* API. Empty = legacy API off.
+    ADAPTER_API_KEY: str = ""
+    ALLOWED_ORIGINS: str = ""
+
+    # Directory with the built web UI ("" = do not serve it)
+    STATIC_DIR: str = "/app/static"
+    # Admin setup token lifetime
+    SETUP_TOKEN_MINUTES: int = 15
+
+    # --- UI-managed from here on -------------------------------------------
+
+    # Main LLM (extraction)
+    LLM_BASE_URL: str = ""
+    LLM_API_KEY: str = ""
+    LLM_MODEL: str = ""
+
+    # Fast LLM (deduplication, communities)
+    LLM_FAST_BASE_URL: str = ""
+    LLM_FAST_API_KEY: str = ""
+    LLM_FAST_MODEL: str = ""
+
     # Embeddings
-    EMBEDDING_BASE_URL: str
-    EMBEDDING_API_KEY: str
-    EMBEDDING_MODEL: str = "text-embedding-3-small"
-    
+    EMBEDDING_BASE_URL: str = ""
+    EMBEDDING_API_KEY: str = ""
+    EMBEDDING_MODEL: str = ""
+
     # Reranker
-    RERANKER_BASE_URL: str
-    RERANKER_API_KEY: str
-    RERANKER_MODEL: str = "reranker-001"
-    
+    RERANKER_BASE_URL: str = ""
+    RERANKER_API_KEY: str = ""
+    RERANKER_MODEL: str = ""
+
     # Extraction quality
     CUSTOM_EXTRACTION_INSTRUCTIONS: str = ""
-    
+
     # Search quality
     SEARCH_MIN_SCORE: float = 0.0  # Min relevance score (0.0 = no filtering)
     USE_RERANKER: bool = True  # Use cross-encoder reranker; false = fallback to RRF
     RERANKER_TIMEOUT: int = 30
     RERANKER_MAX_RETRIES: int = 1
-    
-    # Adapter
-    ADAPTER_API_KEY: str
-    JWT_SECRET: str
-    ADMIN_USERNAME: str
-    ADMIN_PASSWORD: str
-    ALLOWED_ORIGINS: str = "http://localhost:3000"
 
     # Graph (per-user node limit for GET /admin/users/{id}/graph)
     GRAPH_DEFAULT_NODES: int = 300
@@ -99,8 +107,8 @@ class Settings(BaseSettings):
     @property
     def allowed_origins_list(self) -> List[str]:
         """Parse ALLOWED_ORIGINS string into list"""
-        return [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",")]
+        return [o.strip() for o in self.ALLOWED_ORIGINS.split(",") if o.strip()]
 
-    model_config = SettingsConfigDict(env_file=".env", case_sensitive=True)
+    model_config = SettingsConfigDict(env_file=".env", case_sensitive=True, extra="ignore")
 
 settings = Settings()

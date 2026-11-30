@@ -37,6 +37,23 @@ from app.services.communities import CommunityService
 
 logger = logging.getLogger(__name__)
 
+# Episode metadata stored on the Episodic node
+PROVENANCE_KEYS = ("written_by", "agent", "routed_from", "router_class")
+
+
+def _as_utc(value) -> Optional[datetime]:
+    """datetime or ISO string -> aware datetime (None if missing/invalid)."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if hasattr(value, "to_native"):
+        value = value.to_native()
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
 LABEL_PROPAGATION_MAX_ROUNDS = 100
 
 
@@ -1624,103 +1641,109 @@ class GraphitiWrapper:
                     )
                     return response
 
-            # Create dual-model routing transport
-            routing_transport = DualModelRoutingTransport(
-                main_base_url=settings.LLM_BASE_URL,
-                main_api_key=settings.LLM_API_KEY,
-                fast_base_url=settings.LLM_FAST_BASE_URL,
-                fast_api_key=settings.LLM_FAST_API_KEY,
-                fast_model=settings.LLM_FAST_MODEL,
-            )
+            self._routing_transport_cls = DualModelRoutingTransport
+            self._cleaning_transport_cls = CleaningHTTPTransport
 
-            # Log configuration
-            logger.info(f"Dual-model routing configured:")
-            logger.info(f"  Main LLM: {settings.LLM_MODEL} at {settings.LLM_BASE_URL}")
-            logger.info(
-                f"  Fast LLM: {settings.LLM_FAST_MODEL} at {settings.LLM_FAST_BASE_URL}"
-            )
-            if settings.LLM_FAST_BASE_URL != settings.LLM_BASE_URL:
-                logger.info(f"  ✓ Using separate endpoints for main and fast models")
-            if settings.LLM_FAST_API_KEY != settings.LLM_API_KEY:
-                logger.info(f"  ✓ Using separate API keys for main and fast models")
+            # One Neo4j driver for the process; model clients are rebuilt on top
+            # of it whenever the settings change (configure()).
+            from graphiti_core.driver.neo4j_driver import Neo4jDriver
 
-            llm_async_client = AsyncOpenAI(
-                base_url=settings.LLM_BASE_URL,
-                api_key=settings.LLM_API_KEY,
-                http_client=httpx.AsyncClient(transport=routing_transport),
+            self._driver = Neo4jDriver(
+                settings.NEO4J_URI, settings.NEO4J_USER, settings.NEO4J_PASSWORD
             )
-
-            # Create LLM client with DUAL-MODEL strategy
-            llm_client = OpenAIClient(
-                client=llm_async_client,
-                config=LLMConfig(
-                    model=settings.LLM_MODEL, small_model=settings.LLM_FAST_MODEL
-                ),
-                max_tokens=settings.LLM_MAX_TOKENS,
-            )
-
-            # Communities use the fast model only: graphiti's summarize_pair and
-            # summary_description go to `model` (medium), so both slots are fast
-            community_llm_client = OpenAIClient(
-                client=llm_async_client,
-                config=LLMConfig(
-                    model=settings.LLM_FAST_MODEL, small_model=settings.LLM_FAST_MODEL
-                ),
-                max_tokens=settings.LLM_MAX_TOKENS,
-            )
-
-            # Create AsyncOpenAI client for embeddings
-            embedder_async_client = AsyncOpenAI(
-                base_url=settings.EMBEDDING_BASE_URL,
-                api_key=settings.EMBEDDING_API_KEY,
-                http_client=httpx.AsyncClient(transport=CleaningHTTPTransport()),
-            )
-
-            # Create embedder client with config
-            embedder = OpenAIEmbedder(
-                client=embedder_async_client,
-                config=OpenAIEmbedderConfig(
-                    embedding_model=settings.EMBEDDING_MODEL,
-                    api_key=settings.EMBEDDING_API_KEY,
-                    base_url=settings.EMBEDDING_BASE_URL,
-                ),
-            )
-
-            # Create reranker client
-            reranker = RemoteRerankerClient(
-                base_url=settings.RERANKER_BASE_URL,
-                api_key=settings.RERANKER_API_KEY,
-                model=settings.RERANKER_MODEL,
-            )
-
-            # Initialize Graphiti with custom clients
-            self.client = Graphiti(
-                settings.NEO4J_URI,
-                settings.NEO4J_USER,
-                settings.NEO4J_PASSWORD,
-                llm_client=llm_client,
-                embedder=embedder,
-                cross_encoder=reranker,
-            )
-
-            self.communities = CommunityService(
-                self.client.driver, community_llm_client, embedder
-            )
-
-            logger.info(
-                f"Graphiti client initialized with Neo4j at {settings.NEO4J_URI}"
-            )
-            logger.info(f"Using LLM: {settings.LLM_MODEL} at {settings.LLM_BASE_URL}")
-            logger.info(
-                f"Using Embedder: {settings.EMBEDDING_MODEL} at {settings.EMBEDDING_BASE_URL}"
-            )
-            logger.info(
-                f"Using Reranker: {settings.RERANKER_MODEL} at {settings.RERANKER_BASE_URL}"
-            )
+            self.configure()
 
         except Exception as e:
             logger.error(f"Failed to initialize Graphiti client: {e}")
             raise
+
+    @staticmethod
+    def models_configured() -> bool:
+        """The model slots memory cannot work without are filled in."""
+        from app.core.settings_schema import MODEL_SLOTS, REQUIRED_SLOTS
+
+        return all(
+            getattr(settings, MODEL_SLOTS[slot][f])
+            for slot in REQUIRED_SLOTS
+            for f in ("base_url", "api_key", "model")
+        )
+
+    def configure(self) -> None:
+        """
+        (Re)build the LLM, embedder and reranker clients from the current
+        settings. Episodes already being processed keep the clients they
+        started with; new work uses the new ones.
+        """
+        from openai import AsyncOpenAI
+        from graphiti_core.llm_client.openai_client import OpenAIClient
+        from graphiti_core.llm_client.config import LLMConfig
+        from graphiti_core.embedder.openai import OpenAIEmbedder, OpenAIEmbedderConfig
+
+        placeholder = "http://unconfigured.invalid/v1"
+
+        def url(v):
+            return v or placeholder
+
+        def key(v):
+            return v or "unconfigured"
+
+        llm_url, fast_url = url(settings.LLM_BASE_URL), url(settings.LLM_FAST_BASE_URL)
+        routing_transport = self._routing_transport_cls(
+            main_base_url=llm_url,
+            main_api_key=key(settings.LLM_API_KEY),
+            fast_base_url=fast_url,
+            fast_api_key=key(settings.LLM_FAST_API_KEY),
+            fast_model=settings.LLM_FAST_MODEL,
+        )
+        llm_async_client = AsyncOpenAI(
+            base_url=llm_url,
+            api_key=key(settings.LLM_API_KEY),
+            http_client=httpx.AsyncClient(transport=routing_transport),
+        )
+        llm_client = OpenAIClient(
+            client=llm_async_client,
+            config=LLMConfig(model=settings.LLM_MODEL, small_model=settings.LLM_FAST_MODEL),
+            max_tokens=settings.LLM_MAX_TOKENS,
+        )
+        # Communities use the fast model only: graphiti's summarize_pair and
+        # summary_description go to `model` (medium), so both slots are fast
+        community_llm_client = OpenAIClient(
+            client=llm_async_client,
+            config=LLMConfig(model=settings.LLM_FAST_MODEL, small_model=settings.LLM_FAST_MODEL),
+            max_tokens=settings.LLM_MAX_TOKENS,
+        )
+        embedder = OpenAIEmbedder(
+            client=AsyncOpenAI(
+                base_url=url(settings.EMBEDDING_BASE_URL),
+                api_key=key(settings.EMBEDDING_API_KEY),
+                http_client=httpx.AsyncClient(transport=self._cleaning_transport_cls()),
+            ),
+            config=OpenAIEmbedderConfig(
+                embedding_model=settings.EMBEDDING_MODEL,
+                api_key=key(settings.EMBEDDING_API_KEY),
+                base_url=url(settings.EMBEDDING_BASE_URL),
+            ),
+        )
+        reranker = RemoteRerankerClient(
+            base_url=url(settings.RERANKER_BASE_URL),
+            api_key=key(settings.RERANKER_API_KEY),
+            model=settings.RERANKER_MODEL,
+        )
+
+        self.client = Graphiti(
+            llm_client=llm_client,
+            embedder=embedder,
+            cross_encoder=reranker,
+            graph_driver=self._driver,
+        )
+        self.communities = CommunityService(self._driver, community_llm_client, embedder)
+        self._episode_semaphore = None  # picks up EPISODE_CONCURRENCY changes
+        self.configured = self.models_configured()
+        logger.info(
+            f"Model clients configured (ready={self.configured}): main={settings.LLM_MODEL}, "
+            f"fast={settings.LLM_FAST_MODEL}, embedder={settings.EMBEDDING_MODEL}, "
+            f"reranker={settings.RERANKER_MODEL}"
+        )
 
     async def save_pending_episode(
         self, user_id: str, text: str, metadata: Optional[Dict[str, Any]] = None
@@ -1735,11 +1758,7 @@ class GraphitiWrapper:
             # Use ISO format string for consistency with Graphiti
             created_at = datetime.now(timezone.utc).isoformat()
 
-            source = "User"
-            file_name = None
-            if metadata:
-                source = metadata.get("source", source)
-                file_name = metadata.get("file_name")
+            source = (metadata or {}).get("source", "User")
 
             query = """
             MERGE (u:User {id: $user_id})
@@ -1749,7 +1768,7 @@ class GraphitiWrapper:
                 created_at: $created_at,
                 updated_at: $created_at,
                 source: $source,
-                file_name: $file_name,
+                metadata_json: $metadata_json,
                 status: 'pending',
                 attempts: 0,
                 user_id: $user_id
@@ -1765,13 +1784,11 @@ class GraphitiWrapper:
                 text=text,
                 created_at=created_at,
                 source=source,
-                file_name=file_name,
+                metadata_json=json.dumps(metadata or {}, ensure_ascii=False, default=str),
                 database_="neo4j",
             )
 
-            logger.info(
-                f"Saved PendingEpisode for user {user_id}: {uuid_str} (file: {file_name})"
-            )
+            logger.info(f"Saved PendingEpisode for user {user_id}: {uuid_str}")
             return uuid_str
         except Exception as e:
             logger.error(f"Error saving pending episode: {e}")
@@ -1855,7 +1872,7 @@ class GraphitiWrapper:
               AND coalesce(p.attempts, 0) < $max_attempts
               AND coalesce(p.updated_at, p.created_at) < $cutoff
             RETURN p.user_id as user_id, p.content as content, p.source as source,
-                   p.file_name as file_name, p.uuid as uuid
+                   p.metadata_json as metadata_json, p.uuid as uuid
             """
 
             result = await driver.execute_query(
@@ -1870,12 +1887,17 @@ class GraphitiWrapper:
                 for record in result.records:
                     if record["uuid"] in self._inflight:
                         continue
+                    try:
+                        metadata = _original_json_loads(record.get("metadata_json") or "{}")
+                    except ValueError:
+                        metadata = {}
+                    if record["source"] and "source" not in metadata:
+                        metadata["source"] = record["source"]
                     stuck.append(
                         {
                             "user_id": record["user_id"],
                             "content": record["content"],
-                            "source": record["source"],
-                            "file_name": record["file_name"],
+                            "metadata": metadata,
                             "uuid": record["uuid"],
                         }
                     )
@@ -1936,51 +1958,33 @@ class GraphitiWrapper:
         timestamp = datetime.now(timezone.utc).isoformat()
         episode_name = f"{user_id}_{timestamp}"
 
-        source_description = "User Input"
-        role = "user"
-        file_name = None
-        if metadata:
-            source_description = metadata.get("source", source_description)
-            role = metadata.get("role", role)
-            file_name = metadata.get("file_name")
-
-        # Append file name to source description for context
+        metadata = metadata or {}
+        source_description = metadata.get("source", "User Input")
+        role = metadata.get("role", "user")
         final_source = f"{source_description} ({role})"
-        if file_name:
-            final_source = f"{source_description} (file: {file_name})"
+        reference_time = _as_utc(metadata.get("reference_time")) or datetime.now(timezone.utc)
 
-        logger.info(
-            f"[EXTRACT_START] user={user_id}, text_len={len(text)}, file={file_name}"
-        )
+        logger.info(f"[EXTRACT_START] user={user_id}, text_len={len(text)}")
 
         try:
-            # 2. Prepare custom extraction instructions (Task 1)
             custom_instructions = settings.CUSTOM_EXTRACTION_INSTRUCTIONS or None
 
-            # 3. Add to Graphiti
             await self.client.add_episode(
                 name=episode_name,
                 episode_body=text,
                 source=EpisodeType.text,
                 source_description=final_source,
-                reference_time=datetime.now(timezone.utc),
+                reference_time=reference_time,
                 group_id=user_id,  # Critical: isolate data by user
                 custom_extraction_instructions=custom_instructions,
             )
 
-            # 4. Tag with file_name if provided (Post-processing check)
-            if file_name:
-                driver = self.client.driver
-                tag_query = """
-                MATCH (e:Episodic {name: $name})
-                SET e.file_name = $file_name
-                RETURN e
-                """
-                await driver.execute_query(
-                    tag_query, name=episode_name, file_name=file_name, database_="neo4j"
-                )
-                logger.debug(
-                    f"Tagged episode {episode_name} with file_name: {file_name}"
+            # Provenance: which profile key wrote it, where it was routed from
+            provenance = {k: metadata[k] for k in PROVENANCE_KEYS if metadata.get(k)}
+            if provenance:
+                await self.client.driver.execute_query(
+                    "MATCH (e:Episodic {name: $name, group_id: $g}) SET e += $props",
+                    name=episode_name, g=user_id, props=provenance, database_="neo4j",
                 )
 
             # 5. Log extraction results (Task 8)
@@ -2156,6 +2160,7 @@ class GraphitiWrapper:
         include_invalid: Optional[bool] = None,
         search_mode: str = "hybrid",
         communities_out: Optional[List[Dict[str, Any]]] = None,
+        group_ids: Optional[List[str]] = None,
     ) -> List[MemoryHit]:
         """
         Search for relevant memories (edges) in the knowledge graph.
@@ -2172,6 +2177,7 @@ class GraphitiWrapper:
         results are re-ordered with a recency blend (SEARCH_RECENCY_WEIGHT)
         and filtered by SEARCH_MIN_SCORE.
         """
+        groups = list(group_ids or [user_id])
         try:
             import asyncio
 
@@ -2185,7 +2191,7 @@ class GraphitiWrapper:
             fetch_limit = limit * 2 if exclude_invalid else limit
             use_reranker = settings.USE_RERANKER
             logger.info(
-                f"Searching for user {user_id}: {query} "
+                f"Searching groups {groups}: {query} "
                 f"(limit={limit}, mode={search_mode}, reranker={'ON' if use_reranker else 'OFF'})"
             )
 
@@ -2204,7 +2210,7 @@ class GraphitiWrapper:
                         query=query,
                         center_node_uuid=center_node_uuid,
                         config=search_config,
-                        group_ids=[user_id],
+                        group_ids=groups,
                     )
                     results = search_results.edges
                     use_reranker = None  # handled, skip other strategies
@@ -2224,7 +2230,7 @@ class GraphitiWrapper:
                             query=query,
                             center_node_uuid=center_node_uuid,
                             config=search_config,
-                            group_ids=[user_id],
+                            group_ids=groups,
                         ),
                         timeout=settings.RERANKER_TIMEOUT
                     )
@@ -2253,7 +2259,7 @@ class GraphitiWrapper:
                     query=query,
                     center_node_uuid=center_node_uuid,
                     config=search_config,
-                    group_ids=[user_id],
+                    group_ids=groups,
                 )
                 results = search_results.edges
                 found_communities = getattr(search_results, "communities", []) or []
@@ -2267,6 +2273,7 @@ class GraphitiWrapper:
                     communities_out.append(
                         {
                             "uuid": c.uuid,
+                            "group_id": getattr(c, "group_id", None),
                             "name": c.name or "",
                             "summary": c.summary or "",
                             "score": float(community_scores[i])
@@ -2304,56 +2311,28 @@ class GraphitiWrapper:
 
             scored = scored[:limit]
 
-            # Collect episode UUIDs from results to fetch file_name metadata
-            episode_uuids = set()
-            for result, _, _ in scored:
-                ep_list = getattr(result, "episodes", [])
-                if ep_list and len(ep_list) > 0:
-                    episode_uuids.add(ep_list[0])
-
-            # Fetch file_name for episodes in batch
-            episode_file_map = {}
-            if episode_uuids:
-                driver = self.client.driver
-                file_query = """
-                MATCH (e:Episodic)
-                WHERE e.uuid IN $uuids
-                RETURN e.uuid AS uuid, e.file_name AS file_name
-                """
-                result_records = await driver.execute_query(
-                    file_query, uuids=list(episode_uuids), database_="neo4j"
-                )
-                for record in result_records.records:
-                    episode_file_map[record["uuid"]] = record.get("file_name")
-
-            # Convert to MemoryHit format with file_name in metadata
             hits = []
             for result, score, _ in scored:
                 ep_list = getattr(result, "episodes", [])
-                ep_uuid = ep_list[0] if ep_list and len(ep_list) > 0 else None
-                file_name = episode_file_map.get(ep_uuid) if ep_uuid else None
-
-                hit = MemoryHit(
-                    fact=result.fact,
-                    score=score,
-                    uuid=result.uuid,
-                    created_at=getattr(
-                        result, "created_at", datetime.now(timezone.utc)
-                    ),
-                    metadata={
-                        "source_node_uuid": getattr(result, "source_node_uuid", None),
-                        "target_node_uuid": getattr(result, "target_node_uuid", None),
-                        "valid_at": str(result.valid_at)
-                        if hasattr(result, "valid_at") and result.valid_at
-                        else None,
-                        "invalid_at": str(result.invalid_at)
-                        if hasattr(result, "invalid_at") and result.invalid_at
-                        else None,
-                        "file_name": file_name,
-                        "episode_uuid": ep_uuid,
-                    },
+                hits.append(
+                    MemoryHit(
+                        fact=result.fact,
+                        score=score,
+                        uuid=result.uuid,
+                        created_at=getattr(result, "created_at", datetime.now(timezone.utc)),
+                        metadata={
+                            "group_id": getattr(result, "group_id", None),
+                            "source_node_uuid": getattr(result, "source_node_uuid", None),
+                            "target_node_uuid": getattr(result, "target_node_uuid", None),
+                            "valid_at": str(result.valid_at) if getattr(result, "valid_at", None) else None,
+                            "invalid_at": str(result.invalid_at) if getattr(result, "invalid_at", None) else None,
+                            "expired_at": str(result.expired_at)
+                            if getattr(result, "expired_at", None) and result.expired_at.year < 9999
+                            else None,
+                            "episode_uuid": ep_list[0] if ep_list else None,
+                        },
+                    )
                 )
-                hits.append(hit)
 
             # Apply min_score filter (Task 4)
             min_score = settings.SEARCH_MIN_SCORE
@@ -2599,53 +2578,6 @@ class GraphitiWrapper:
             logger.error(f"Error deleting user {user_id}: {e}")
             return False
 
-    async def get_user_files(self, user_id: str) -> list:
-        """
-        Get list of files and chunk counts.
-        """
-        try:
-            logger.info(f"Getting files for user: {user_id}")
-            driver = self.client.driver
-
-            query = """
-            CALL () {
-                MATCH (e:Episodic {group_id: $user_id})
-                WHERE e.file_name IS NOT NULL
-                RETURN e.file_name as file_name, count(e) as chunk_count, max(e.created_at) as last_modified
-                
-                UNION ALL
-                
-                MATCH (p:PendingEpisode)
-                WHERE p.user_id = $user_id AND p.file_name IS NOT NULL
-                RETURN p.file_name as file_name, count(p) as chunk_count, max(p.created_at) as last_modified
-            }
-            WITH file_name, sum(chunk_count) as total_chunks, max(last_modified) as last_modified
-            RETURN file_name, total_chunks, toString(last_modified) as created_at
-            ORDER BY last_modified DESC
-            """
-
-            params = {
-                "user_id": user_id,
-            }
-
-            result = await driver.execute_query(query, **params)
-
-            files = []
-            if result.records:
-                for record in result.records:
-                    files.append(
-                        {
-                            "file_name": record["file_name"],
-                            "chunk_count": record["total_chunks"],
-                            "created_at": record["created_at"],
-                        }
-                    )
-
-            return files
-        except Exception as e:
-            logger.error(f"Error getting files for user {user_id}: {e}")
-            raise e
-
     async def get_user_episodes(self, user_id: str, limit: int = None) -> list:
         """
         Get list of episodes for a user, including pending ones.
@@ -2661,23 +2593,23 @@ class GraphitiWrapper:
             CALL () {
                 // 1. Get processed episodes
                 MATCH (e:Episodic {group_id: $user_id})
-                WHERE e.file_name IS NULL
-                RETURN e.uuid as uuid, e.name as name, toString(e.created_at) as created_at, 
-                       e.source_description as source, 
+                RETURN e.uuid as uuid, e.name as name, toString(e.created_at) as created_at,
+                       e.source_description as source,
                        coalesce(e.content, e.episode_body, "") as content,
-                       'processed' as status
+                       'processed' as status, e.written_by as written_by, e.routed_from as routed_from
                 
                 UNION ALL
                 
                 // 2. Get pending episodes
                 MATCH (p:PendingEpisode)
-                WHERE p.user_id = $user_id AND p.file_name IS NULL
+                WHERE p.user_id = $user_id
                 RETURN p.uuid as uuid, "pending_" + p.uuid as name, toString(p.created_at) as created_at,
                        p.source as source,
                        p.content as content,
-                       CASE WHEN p.status = 'failed' THEN 'failed' ELSE 'pending' END as status
+                       CASE WHEN p.status = 'failed' THEN 'failed' ELSE 'pending' END as status,
+                       null as written_by, null as routed_from
             }
-            RETURN uuid, name, created_at, source, content, status
+            RETURN uuid, name, created_at, source, content, status, written_by, routed_from
             ORDER BY created_at DESC
             """
 
@@ -2710,6 +2642,8 @@ class GraphitiWrapper:
                             "source": record["source"],
                             "content": record["content"],
                             "status": record["status"],
+                            "written_by": record["written_by"],
+                            "routed_from": record["routed_from"],
                         }
                     )
 
@@ -2720,97 +2654,6 @@ class GraphitiWrapper:
 
         except Exception as e:
             logger.error(f"Error getting episodes for user {user_id}: {e}")
-            raise e
-
-    async def delete_file_episodes(self, user_id: str, file_name: str) -> bool:
-        """
-        Delete all episodes for a specific user and file_name,
-        and cleanup orphaned nodes and edges.
-        """
-        try:
-            logger.info(
-                f"Deleting all episodes for user {user_id} with file_name: {file_name}"
-            )
-            driver = self.client.driver
-
-            # Step 1: Find episodes and identify orphaned entities
-            query1 = """
-            // Find all episodes matching file_name and user_id
-            MATCH (e:Episodic)
-            WHERE e.file_name = $file_name AND e.group_id = $user_id
-            
-            // Collect uuid for logging
-            WITH e, e.uuid as uuid
-            
-            // Find all entities mentioned by these episodes
-            OPTIONAL MATCH (e)-[:MENTIONS]->(entity:Entity)
-            WITH collect(DISTINCT e) as target_episodes, collect(DISTINCT entity) as file_entities
-            
-            // Delete the episodes first
-            FOREACH (ep IN target_episodes | DETACH DELETE ep)
-            
-            // Check which entities became orphaned (no other episodes mention them)
-            WITH file_entities, size(file_entities) as total_entities
-            UNWIND file_entities as entity
-            OPTIONAL MATCH (entity)<-[:MENTIONS]-(other_episode:Episodic)
-            WITH entity, total_entities, count(other_episode) as other_refs
-            WHERE other_refs = 0
-            
-            // Delete orphaned entities
-            WITH collect(entity) as orphaned_entities, total_entities
-            FOREACH (orphan IN orphaned_entities | DETACH DELETE orphan)
-            
-            RETURN size(orphaned_entities) as deleted_entities, total_entities as sampled_entities
-            """
-
-            result1 = await driver.execute_query(
-                query1,
-                user_id=user_id,
-                file_name=file_name,
-                database_="neo4j",
-            )
-
-            deleted_entities = (
-                result1.records[0]["deleted_entities"] if result1.records else 0
-            )
-
-            # Step 2: Cleanup any orphaned RELATES_TO relationships
-            query2 = """
-            MATCH ()-[r:RELATES_TO {group_id: $user_id}]->()
-            WITH r, startNode(r) as start_entity, endNode(r) as end_entity
-            OPTIONAL MATCH (start_entity)<-[:MENTIONS]-(e1:Episodic)
-            OPTIONAL MATCH (end_entity)<-[:MENTIONS]-(e2:Episodic)
-            WITH r, count(e1) as start_refs, count(e2) as end_refs
-            WHERE start_refs = 0 OR end_refs = 0
-            DELETE r
-            RETURN count(r) as deleted_edges
-            """
-
-            result2 = await driver.execute_query(
-                query2, user_id=user_id, database_="neo4j"
-            )
-
-            deleted_edges = (
-                result2.records[0]["deleted_edges"] if result2.records else 0
-            )
-
-            # Step 3: Cleanup PendingEpisodes
-            query3 = """
-            MATCH (p:PendingEpisode {user_id: $user_id, file_name: $file_name})
-            DETACH DELETE p
-            RETURN count(p) as pending_deleted
-            """
-            await driver.execute_query(
-                query3, user_id=user_id, file_name=file_name, database_="neo4j"
-            )
-
-            logger.info(
-                f"Bulk deleted for file '{file_name}': {deleted_entities} entities, {deleted_edges} orphaned edges"
-            )
-            return True
-
-        except Exception as e:
-            logger.error(f"Error in bulk deletion for file {file_name}: {e}")
             raise e
 
     async def delete_episode(self, episode_uuid: str) -> bool:
@@ -3144,80 +2987,6 @@ class GraphitiWrapper:
             "truncated": total_nodes > limit,
             "limit": limit,
         }
-
-    # ------------------------------------------------------------------
-    # Bulk ingestion (files / imports)
-    # ------------------------------------------------------------------
-
-    async def add_episodes_bulk(
-        self, user_id: str, items: List[Dict[str, Any]], pending_uuids: List[str]
-    ) -> List[str]:
-        """
-        Ingest many episodes in one graphiti add_episode_bulk call (shared
-        extraction/dedup passes — far fewer LLM calls than one-by-one).
-        On failure the PendingEpisodes stay queued and the retry loop
-        processes them individually.
-        """
-        import asyncio
-        from graphiti_core.utils.bulk_utils import RawEpisode
-
-        if getattr(self, "_episode_semaphore", None) is None:
-            self._episode_semaphore = asyncio.Semaphore(settings.EPISODE_CONCURRENCY)
-
-        now = datetime.now(timezone.utc)
-        raws = []
-        file_rows = []
-        for i, item in enumerate(items):
-            metadata = item.get("metadata") or {}
-            name = f"{user_id}_{(now + timedelta(microseconds=i)).isoformat()}"
-            source = metadata.get("source", "User Input")
-            file_name = metadata.get("file_name")
-            role = metadata.get("role", "user")
-            description = (
-                f"{source} (file: {file_name})" if file_name else f"{source} ({role})"
-            )
-            raws.append(
-                RawEpisode(
-                    name=name,
-                    content=item["text"],
-                    source_description=description,
-                    source=EpisodeType.text,
-                    reference_time=now,
-                )
-            )
-            if file_name:
-                file_rows.append({"name": name, "file_name": file_name})
-
-        tracked = [u for u in pending_uuids if u]
-        self._inflight.update(tracked)
-        try:
-            async with self._episode_semaphore:
-                logger.info(f"[BULK_START] user={user_id}, episodes={len(raws)}")
-                await self.client.add_episode_bulk(
-                    raws,
-                    group_id=user_id,
-                    custom_extraction_instructions=settings.CUSTOM_EXTRACTION_INSTRUCTIONS
-                    or None,
-                )
-        finally:
-            self._inflight.difference_update(tracked)
-
-        if file_rows:
-            await self.client.driver.execute_query(
-                """
-                UNWIND $rows AS row
-                MATCH (e:Episodic {name: row.name, group_id: $g})
-                SET e.file_name = row.file_name
-                """,
-                rows=file_rows,
-                g=user_id,
-                database_="neo4j",
-            )
-        for pending_uuid in pending_uuids:
-            if pending_uuid:
-                await self.delete_pending_episode(user_id, "", pending_uuid)
-        logger.info(f"[BULK_DONE] user={user_id}, episodes={len(raws)}")
-        return [r.name for r in raws]
 
     async def close(self):
         """Close the Graphiti client connection"""

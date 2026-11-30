@@ -1,0 +1,208 @@
+"""
+Memory operations shared by the REST API (/v1) and the MCP endpoint.
+
+The caller is a ProfileContext (resolved from a profile key): it reaches its
+own memory and, for a parent profile, its children. Writes record who wrote
+them (written_by); a parent's writes without an explicit target are marked
+for routing into the matching child memory.
+"""
+import asyncio
+import logging
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+from app.core.auth import ProfileContext
+from app.core.config import settings
+from app.services.graphiti_client import graphiti_client
+from app.services.platform import store
+
+logger = logging.getLogger(__name__)
+
+_TRIVIAL_MESSAGES = {
+    "ok", "okay", "ок", "окей", "да", "нет", "ага", "угу", "спасибо", "спс",
+    "благодарю", "thanks", "thank you", "thx", "ty", "yes", "no", "+", "👍",
+}
+
+_background: set = set()
+
+
+class MemoryError_(ValueError):
+    pass
+
+
+def is_trivial_message(text: str) -> bool:
+    normalized = re.sub(r"[\s.!?,)]+$", "", (text or "").strip().lower())
+    return len(normalized) < 4 or normalized in _TRIVIAL_MESSAGES
+
+
+def _spawn(coro) -> None:
+    task = asyncio.create_task(coro)
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+
+
+def require_models() -> None:
+    if not graphiti_client.models_configured():
+        raise MemoryError_("Модели не настроены: задайте их в веб-интерфейсе (Настройки)")
+
+
+# ------------------------------------------------------------------ write
+
+async def process_episode(group_id: str, text: str, metadata: Dict[str, Any], pending_uuid: Optional[str]) -> None:
+    """Background processing of one queued episode (also used by the retry loop)."""
+    try:
+        await graphiti_client.add_episode(group_id, text, metadata, pending_uuid=pending_uuid)
+    except Exception as e:
+        logger.error(f"Episode {pending_uuid} for {group_id} failed: {e}")
+
+
+async def enqueue(group_id: str, text: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
+    """Queue an episode: durable PendingEpisode first, extraction in the background."""
+    now = datetime.now(timezone.utc)
+    if settings.SKIP_TRIVIAL_MESSAGES and is_trivial_message(text):
+        return {"ok": True, "id": "skipped", "created_ts": now, "group_id": group_id}
+    pending_uuid = await graphiti_client.save_pending_episode(group_id, text, metadata)
+    _spawn(process_episode(group_id, text, metadata, pending_uuid))
+    return {"ok": True, "id": pending_uuid or "queued", "created_ts": now, "group_id": group_id}
+
+
+async def write(ctx: ProfileContext, text: str, memory: Optional[str] = None) -> Dict[str, Any]:
+    require_models()
+    text = (text or "").strip()
+    if not text:
+        raise MemoryError_("Пустой текст")
+    if memory:
+        target = ctx.find(memory)
+        if not target:
+            names = ", ".join(p["name"] for p in ctx.profiles)
+            raise MemoryError_(f"Память «{memory}» недоступна этому ключу. Доступны: {names}")
+    else:
+        target = ctx.profile
+    metadata = {"source": ctx.profile["name"], "written_by": ctx.id, "agent": ctx.profile["name"]}
+    if target is ctx.profile and ctx.children and not memory:
+        metadata["route"] = True
+    result = await enqueue(target["group_id"], text, metadata)
+    result["memory"] = target["name"]
+    return result
+
+
+# ----------------------------------------------------------------- search
+
+async def search(
+    ctx: ProfileContext,
+    query: str,
+    limit: int = 10,
+    history: bool = False,
+    memory: Optional[str] = None,
+) -> Dict[str, Any]:
+    require_models()
+    if memory:
+        target = ctx.find(memory)
+        if not target:
+            raise MemoryError_(f"Память «{memory}» недоступна этому ключу")
+        groups = [target["group_id"]]
+    else:
+        groups = ctx.groups
+    communities: List[Dict[str, Any]] = []
+    hits = await graphiti_client.search(
+        groups[0], query, limit, include_invalid=True if history else None,
+        communities_out=communities, group_ids=groups,
+    )
+    facts = []
+    for h in hits:
+        md = h.metadata or {}
+        stale = bool(md.get("invalid_at") or md.get("expired_at"))
+        facts.append({
+            "fact": h.fact,
+            "score": round(float(h.score), 3),
+            "memory": ctx.name_of(md.get("group_id")),
+            "created_at": h.created_at.isoformat() if h.created_at else None,
+            "valid_at": md.get("valid_at"),
+            "invalid_at": md.get("invalid_at"),
+            "stale": stale,
+        })
+    if history:
+        facts = await _attach_sources(facts, hits)
+    topics = [
+        {"name": c.get("name"), "summary": c.get("summary"), "memory": ctx.name_of(c.get("group_id"))}
+        for c in communities
+    ]
+    return {"facts": facts, "topics": topics, "memories": [p["name"] for p in ctx.profiles if p["group_id"] in groups]}
+
+
+async def _attach_sources(facts: List[Dict[str, Any]], hits) -> List[Dict[str, Any]]:
+    """For outdated facts: a fragment of the episode they came from."""
+    uuids = [
+        (h.metadata or {}).get("episode_uuid") for h, f in zip(hits, facts) if f["stale"]
+    ]
+    uuids = [u for u in uuids if u]
+    if not uuids:
+        return facts
+    res = await graphiti_client._driver.execute_query(
+        "MATCH (e:Episodic) WHERE e.uuid IN $u RETURN e.uuid AS u, e.content AS c", u=uuids
+    )
+    content = {r["u"]: (r["c"] or "").replace("\n", " ")[:300] for r in res.records}
+    for h, f in zip(hits, facts):
+        u = (h.metadata or {}).get("episode_uuid")
+        if f["stale"] and u in content:
+            f["source"] = content[u]
+    return facts
+
+
+# --------------------------------------------------------------- activity
+
+async def activity(ctx: ProfileContext, days: int = 3, limit: int = 30) -> List[Dict[str, Any]]:
+    """Recent episodes in the reachable memories written by someone else."""
+    since = datetime.now(timezone.utc) - timedelta(days=max(1, min(days, 90)))
+    res = await graphiti_client._driver.execute_query(
+        """
+        MATCH (e:Episodic)
+        WHERE e.group_id IN $groups AND e.created_at >= $since
+          AND coalesce(e.written_by, '') <> $me
+        RETURN e.group_id AS g, e.written_by AS by, e.agent AS agent, e.source_description AS src,
+               e.routed_from AS routed_from, e.created_at AS t, e.content AS c
+        ORDER BY e.created_at DESC LIMIT $limit
+        """,
+        groups=ctx.groups, since=since, me=ctx.id, limit=max(1, min(limit, 100)),
+    )
+    names = {p["id"]: p["name"] for p in await store.list_profiles()}
+    out = []
+    for r in res.records:
+        t = r["t"].to_native() if hasattr(r["t"], "to_native") else r["t"]
+        first = (r["c"] or "").strip().splitlines()[0] if r["c"] else ""
+        out.append({
+            "at": t.isoformat() if t else None,
+            "memory": ctx.name_of(r["g"]),
+            "by": names.get(r["by"]) or r["agent"] or (r["src"] or "").replace(" (user)", ""),
+            "routed": bool(r["routed_from"]),
+            "text": first[:200],
+        })
+    return out
+
+
+# --------------------------------------------------------------- overview
+
+async def overview(ctx: ProfileContext, topics: int = 5) -> List[Dict[str, Any]]:
+    out = []
+    for p in ctx.profiles:
+        res = await graphiti_client._driver.execute_query(
+            "MATCH (e:Episodic {group_id: $g}) RETURN count(e) AS n", g=p["group_id"]
+        )
+        comms = await graphiti_client.get_communities(p["group_id"], limit=topics)
+        out.append({
+            "memory": p["name"],
+            "role": "own" if p["id"] == ctx.id else "child",
+            "description": p.get("description") or "",
+            "episodes": res.records[0]["n"] if res.records else 0,
+            "topics": [{"name": c["name"], "summary": (c.get("summary") or "")[:300]} for c in comms],
+        })
+    return out
+
+
+async def episodes(ctx: ProfileContext, memory: Optional[str] = None, limit: int = 20) -> List[Dict[str, Any]]:
+    target = ctx.find(memory) if memory else ctx.profile
+    if not target:
+        raise MemoryError_(f"Память «{memory}» недоступна этому ключу")
+    eps = await graphiti_client.get_user_episodes(target["group_id"], limit=max(1, min(limit, 200)))
+    return [{**e, "memory": target["name"]} for e in eps]
