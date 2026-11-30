@@ -55,7 +55,7 @@ async def test_routed_parts_are_requeued_before_original_is_dropped(monkeypatch)
     client = MagicMock()
     client.save_pending_episode = AsyncMock(side_effect=["n1", "n2"])
     client.delete_pending_episode = AsyncMock()
-    client.add_episode = AsyncMock()
+    client.add_episode = AsyncMock(return_value=None)
     monkeypatch.setattr(ms, "graphiti_client", client)
     fake_store = MagicMock(get_by_group=AsyncMock(return_value=MAIN), children=AsyncMock(return_value=[CODE]))
     monkeypatch.setattr(ms, "store", fake_store)
@@ -79,7 +79,7 @@ async def test_routed_parts_are_requeued_before_original_is_dropped(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_unrouted_record_is_processed_in_place(monkeypatch):
-    client = MagicMock(add_episode=AsyncMock(), save_pending_episode=AsyncMock())
+    client = MagicMock(add_episode=AsyncMock(return_value=None), save_pending_episode=AsyncMock())
     monkeypatch.setattr(ms, "graphiti_client", client)
     monkeypatch.setattr(ms, "store", MagicMock(get_by_group=AsyncMock(return_value=MAIN),
                                                children=AsyncMock(return_value=[CODE])))
@@ -90,3 +90,13 @@ async def test_unrouted_record_is_processed_in_place(monkeypatch):
     client.save_pending_episode.assert_not_awaited()
     args = client.add_episode.call_args
     assert args.args[0] == "main" and "route" not in args.args[2] and args.kwargs["pending_uuid"] == "orig"
+
+
+def test_same_thing_guard():
+    from app.services.family import same_thing
+
+    assert same_thing("Netherlands", "Нидерланды", 0.989)
+    assert same_thing("n8n", "n8n_app", 0.962)
+    assert not same_thing("Xray 26.7.28", "xray 26.3.27", 0.99)
+    assert not same_thing("deepseek-v4-pro", "deepseek-v4-flash", 0.962)
+    assert not same_thing("Москва", "MOSCOW", 0.963)

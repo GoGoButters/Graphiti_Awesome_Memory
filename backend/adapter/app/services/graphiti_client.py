@@ -2831,6 +2831,12 @@ class GraphitiWrapper:
             )
         except Exception as e:
             logger.error(f"Orphan check failed: {e}")
+        try:
+            from app.services import family
+
+            report["same_as"] = await family.link_all()
+        except Exception as e:
+            logger.error(f"Family linking failed: {e}")
         if settings.CONSOLIDATION_COMMUNITIES:
             try:
                 report["communities"] = await self.communities.run(

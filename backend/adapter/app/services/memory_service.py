@@ -56,9 +56,20 @@ async def process_episode(group_id: str, text: str, metadata: Dict[str, Any], pe
             if await _route_episode(group_id, text, metadata, pending_uuid):
                 return
             metadata = {k: v for k, v in metadata.items() if k != "route"}
-        await graphiti_client.add_episode(group_id, text, metadata, pending_uuid=pending_uuid)
+        episode_name = await graphiti_client.add_episode(group_id, text, metadata, pending_uuid=pending_uuid)
+        if episode_name:
+            from app.services import family
+
+            _spawn(_family_check(family, group_id, episode_name))
     except Exception as e:
         logger.error(f"Episode {pending_uuid} for {group_id} failed: {e}")
+
+
+async def _family_check(family, group_id: str, episode_name: str) -> None:
+    try:
+        await family.check_episode(group_id, episode_name)
+    except Exception as e:
+        logger.warning(f"Family check of {episode_name} failed: {e}")
 
 
 async def _route_episode(group_id: str, text: str, metadata: Dict[str, Any], pending_uuid: Optional[str]) -> bool:
@@ -184,10 +195,19 @@ async def search(
         groups[0], query, limit, include_invalid=True if history else None,
         communities_out=communities, group_ids=groups,
     )
+    family_outdated = set()
+    if len(groups) > 1 and hits:
+        res = await graphiti_client._driver.execute_query(
+            "MATCH ()-[r:RELATES_TO]->() WHERE r.uuid IN $u AND r.family_invalid_at IS NOT NULL RETURN r.uuid AS u",
+            u=[h.uuid for h in hits],
+        )
+        family_outdated = {r["u"] for r in res.records}
+        if not history:
+            hits = [h for h in hits if h.uuid not in family_outdated]
     facts = []
     for h in hits:
         md = h.metadata or {}
-        stale = bool(md.get("invalid_at") or md.get("expired_at"))
+        stale = bool(md.get("invalid_at") or md.get("expired_at") or h.uuid in family_outdated)
         facts.append({
             "fact": h.fact,
             "score": round(float(h.score), 3),
@@ -199,6 +219,13 @@ async def search(
         })
     if history:
         facts = await _attach_sources(facts, hits)
+    if len(groups) > 1:
+        from app.services import family
+
+        try:
+            facts = await family.expand_search(query, facts, hits, groups, limit, ctx.name_of)
+        except Exception as e:
+            logger.warning(f"Family search expansion failed: {e}")
     topics = [
         {"name": c.get("name"), "summary": c.get("summary"), "memory": ctx.name_of(c.get("group_id"))}
         for c in communities
