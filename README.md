@@ -93,6 +93,25 @@ profile key (then only that key's memories). Writes into a profile with children
 query on such a profile searches the whole family. Migrate clients to `/mcp` or `/v1` and remove
 `ADAPTER_API_KEY` to turn it off.
 
+## Upgrading from the pre-profile version
+
+The old stack (adapter + worker + Redis + nginx frontend, `config.yml` → `scripts/generate_envs.sh`)
+is gone. The new image serves everything on one port.
+
+1. Back up first: `GET /admin/users/{id}/backup` on the old adapter for every user (format 1
+   archives restore fine), or `neo4j-admin database dump` with Neo4j stopped.
+2. `git pull`, then `docker compose up -d --build`. `worker`, `redis` and `frontend` are removed by
+   `--remove-orphans`; the Neo4j volume is kept.
+3. `.env` only needs `NEO4J_PASSWORD` (and ports if changed). Copy the model settings from the old
+   `.env.adapter` into `.env.app` (drop `NEO4J_*`, `REDIS_URL`, `JWT_SECRET`, `ADMIN_*`,
+   `ALLOWED_ORIGINS`); they seed the UI store on first start. Keep `ADAPTER_API_KEY` there while old
+   clients still use `/memory/*`.
+4. Take the setup token from `docker logs graphiti`, set the admin password, check the models in
+   **Настройки**. Existing groups become profiles automatically (names = group ids, no keys).
+5. Rename the profiles, add descriptions, link child profiles, issue keys and reconnect agents to
+   `/mcp` (or `/v1`). The old `graphiti-code-mcp` container and the stdio `mcp_server/` are no longer
+   needed once every client has a key; then remove `ADAPTER_API_KEY`.
+
 ## Maintenance tools
 
 Run inside the container (`docker exec -w /app graphiti python -m app.tools.<tool> …`):
