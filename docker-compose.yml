@@ -3,10 +3,16 @@ services:
     image: ${NEO4J_IMAGE:-neo4j:5.26.0}
     container_name: graphiti-neo4j
     ports:
-      - "${NEO4J_HTTP_PORT:-7474}:7474"
-      - "${NEO4J_BOLT_PORT:-7687}:7687"
+      # Loopback only: reach them over an SSH tunnel, never from the LAN
+      - "127.0.0.1:${NEO4J_HTTP_PORT:-7474}:7474"
+      - "127.0.0.1:${NEO4J_BOLT_PORT:-7687}:7687"
     environment:
       - NEO4J_AUTH=${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-password}
+      - NEO4J_server_memory_heap_initial__size=${NEO4J_HEAP:-512m}
+      - NEO4J_server_memory_heap_max__size=${NEO4J_HEAP:-512m}
+      - NEO4J_server_memory_pagecache_size=${NEO4J_PAGECACHE:-256m}
+    mem_limit: ${NEO4J_MEM_LIMIT:-1280m}
+    memswap_limit: ${NEO4J_MEM_LIMIT:-1280m}
     volumes:
       - graphiti_neo4j_data:/data
     security_opt:
@@ -23,7 +29,7 @@ services:
     container_name: graphiti-redis
     restart: always
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - graphiti_redis_data:/data
     security_opt:
@@ -34,6 +40,8 @@ services:
       context: ./backend/adapter
     container_name: graphiti-adapter
     restart: always
+    mem_limit: ${ADAPTER_MEM_LIMIT:-768m}
+    memswap_limit: ${ADAPTER_MEM_LIMIT:-768m}
     ports:
       - "${ADAPTER_PORT:-8000}:8000"
     environment:
