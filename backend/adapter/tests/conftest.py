@@ -74,3 +74,13 @@ def override_dependencies(mock_graphiti):
     
     # Clean up
     app.dependency_overrides = {}
+
+
+@pytest.fixture(autouse=True)
+def no_real_store(monkeypatch):
+    """The legacy API looks up profiles; tests never reach a real Neo4j."""
+    fake_store = MagicMock()
+    fake_store.get_by_group = AsyncMock(return_value=None)
+    fake_store.children = AsyncMock(return_value=[])
+    monkeypatch.setattr("app.api.v1.memory.store", fake_store)
+    return fake_store

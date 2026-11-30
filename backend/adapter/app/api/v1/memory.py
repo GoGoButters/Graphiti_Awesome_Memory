@@ -58,6 +58,12 @@ async def query_memory(request: MemoryQueryRequest, access: LegacyAccess = Depen
     try:
         communities = [] if request.include_communities else None
         extra = {"communities_out": communities} if communities is not None else {}
+        # A profile with children reads its whole family, as with its /v1 key
+        owner = await store.get_by_group(request.user_id)
+        if owner and not owner.get("parent_id"):
+            children = await store.children(owner["id"])
+            if children:
+                extra["group_ids"] = [request.user_id] + [c["group_id"] for c in children]
         hits = await graphiti_client.search(
             request.user_id,
             request.query,

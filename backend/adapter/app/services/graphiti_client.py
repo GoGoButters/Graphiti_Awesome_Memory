@@ -50,7 +50,7 @@ EXTRACTION_GUIDANCE = (
 )
 
 # Episode metadata stored on the Episodic node
-PROVENANCE_KEYS = ("written_by", "agent", "routed_from", "router_class")
+PROVENANCE_KEYS = ("written_by", "agent", "routed_from", "router_class", "migrated_from")
 
 
 def _as_utc(value) -> Optional[datetime]:
