@@ -393,42 +393,6 @@ def _patched_json_loads(s, *args, **kwargs):
 json.loads = _patched_json_loads
 
 
-class CachingEmbedder(OpenAIEmbedder):
-    """OpenAI-compatible embedder with a small LRU cache.
-
-    A remote embedding call costs ~1.4 s and dominates recall latency; agent
-    questions repeat a lot, so identical texts are answered from memory.
-    """
-
-    def __init__(self, *args, cache_size: int = 512, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.cache_size = cache_size
-        self._cache: OrderedDict[str, list[float]] = OrderedDict()
-
-    async def create(self, input_data):
-        if not isinstance(input_data, str):
-            return await super().create(input_data)
-        cached = self._cache.get(input_data)
-        if cached is not None:
-            self._cache.move_to_end(input_data)
-            return cached
-        vector = await super().create(input_data)
-        self._cache[input_data] = vector
-        if len(self._cache) > self.cache_size:
-            self._cache.popitem(last=False)
-        return vector
-
-    async def create_batch(self, input_data_list):
-        missing = [t for t in input_data_list if t not in self._cache]
-        if missing:
-            vectors = await super().create_batch(missing)
-            for text, vector in zip(missing, vectors):
-                self._cache[text] = vector
-                if len(self._cache) > self.cache_size:
-                    self._cache.popitem(last=False)
-        return [self._cache[t] for t in input_data_list]
-
-
 class RemoteRerankerClient(CrossEncoderClient):
     """
     Custom CrossEncoder client for remote reranker servers (e.g. llama.cpp, Jina).
@@ -1814,7 +1778,7 @@ class GraphitiWrapper:
 
         self.client = Graphiti(
             llm_client=llm_client,
-            embedder=CachingEmbedder(embedder),
+            embedder=embedder,
             cross_encoder=reranker,
             graph_driver=self._driver,
         )
