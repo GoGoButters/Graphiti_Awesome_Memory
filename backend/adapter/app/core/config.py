@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     USE_RERANKER: bool = True  # Use cross-encoder reranker; false = fallback to RRF
     RERANKER_TIMEOUT: int = 30
     RERANKER_MAX_RETRIES: int = 1
+    # Raw episode text in recall: exact values that extraction left in the record
+    SEARCH_EPISODES_ENABLED: bool = True
+    SEARCH_EPISODES_LIMIT: int = 12  # candidates fetched before fusion
+    SEARCH_EPISODES_MAX_SHOWN: int = 4  # raw records returned with a query
 
     # Graph (per-user node limit for GET /admin/users/{id}/graph)
     GRAPH_DEFAULT_NODES: int = 300

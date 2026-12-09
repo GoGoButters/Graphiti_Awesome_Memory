@@ -125,11 +125,19 @@ async def run(args) -> Dict[str, Any]:
             res = await asyncio.wait_for(
                 ms.search(ctx, case["query"], limit=args.limit), timeout=args.timeout
             )
-            facts = res.get("facts") or []
+            raw_facts = res.get("facts") or []
+            raw_episodes = res.get("episodes") or []
             topics = res.get("topics") or []
+            no_data = bool(res.get("no_data"))
+            pool = [{"fact": f.get("fact") or "", "score": f.get("score") or 0.0,
+                     "memory": f.get("memory")} for f in raw_facts]
+            pool += [{"fact": e.get("text") or "", "score": e.get("score") or 0.0,
+                      "memory": e.get("memory")} for e in raw_episodes]
+            pool.sort(key=lambda h: -(float(h["score"]) if h["score"] is not None else 0.0))
+            facts = pool
         except Exception as e:  # keep going: one failed query must not kill the run
             error = f"{type(e).__name__}: {e}"
-            facts, topics = [], []
+            facts, topics, no_data, raw_facts, raw_episodes = [], [], False, [], []
         elapsed = time.perf_counter() - started
         rank = _case_rank(case, facts) if not case.get("expect_empty") else None
         relevant = 0
@@ -159,6 +167,9 @@ async def run(args) -> Dict[str, Any]:
             "answer_in_topics": topic_hit,
             "latency_s": round(elapsed, 3),
             "facts": len(facts),
+            "graph_facts": len(raw_facts),
+            "raw_episodes": len(raw_episodes),
+            "no_data": no_data,
             "topics": len(topics),
             "top_score": round(max(scores), 4) if scores else None,
             "scores": [round(s, 4) for s in scores],

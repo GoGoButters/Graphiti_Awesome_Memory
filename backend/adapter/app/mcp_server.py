@@ -95,6 +95,9 @@ async def memory_recall(query: str, limit: int = 8, history: bool = False, memor
         return f"Error: {e}"
     many = len(r["memories"]) > 1
     lines = []
+    if r.get("no_data"):
+        return (f"Nothing in memory answers '{query}': no fact or record is relevant enough. "
+                "Say that the memory has no data instead of guessing.")
     if r["topics"]:
         lines.append("## Topics")
         for t in r["topics"]:
@@ -111,6 +114,13 @@ async def memory_recall(query: str, limit: int = 8, history: bool = False, memor
                 lines.append(f"- (outdated, valid {period}) {f['fact']}{where}{src}")
             else:
                 lines.append(f"- {f['fact']}{where} ({_date(f['valid_at'] or f['created_at'])})")
+    if r.get("episodes"):
+        lines.append("## Sources")
+        for e in r["episodes"]:
+            where = f" [{e['memory']}]" if many else ""
+            by = f", {e['agent']}" if e.get("agent") else ""
+            text = (e["text"] or "").replace("\n", " ")[:400]
+            lines.append(f"- {text}{where} ({_date(e['created_at'])}{by})")
     return "\n".join(lines) or f"Nothing found for '{query}'."
 
 

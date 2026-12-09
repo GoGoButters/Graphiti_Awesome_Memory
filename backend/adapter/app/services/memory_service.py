@@ -226,11 +226,82 @@ async def search(
             facts = await family.expand_search(query, facts, hits, groups, limit, ctx.name_of)
         except Exception as e:
             logger.warning(f"Family search expansion failed: {e}")
+
+    # Raw episode text: exact values (IPs, versions, prices, identifiers) that
+    # graph extraction did not lift into a fact are still findable there.
+    episodes: List[Dict[str, Any]] = []
+    if settings.SEARCH_EPISODES_ENABLED and not history and query.strip():
+        from app.services import retrieval
+
+        try:
+            found = await retrieval.episode_candidates(
+                graphiti_client._driver, groups, query, limit=settings.SEARCH_EPISODES_LIMIT
+            )
+        except Exception as e:
+            logger.warning(f"Episode search failed: {type(e).__name__}: {e}")
+            found = []
+        for e in found:
+            episodes.append({
+                "text": e["text"],
+                "score": round(float(e["score"]), 4),
+                "memory": ctx.name_of(e["group_id"]),
+                "created_at": e["created_at"].isoformat() if hasattr(e["created_at"], "isoformat") else e["created_at"],
+                "agent": e.get("agent") or "",
+                "uuid": e["uuid"],
+            })
+
+    # One cross-encoder pass over facts and episodes makes their scores comparable
+    # and gives the abstention threshold a single scale to work with.
+    from app.services import retrieval
+
+    candidates = [
+        {"kind": "fact", "text": f["fact"], "payload": f} for f in facts
+    ] + [
+        {"kind": "episode", "text": e["text"], "payload": e} for e in episodes
+    ]
+    reranker = None
+    if settings.USE_RERANKER:
+        try:
+            reranker = graphiti_client.client.cross_encoder
+        except Exception:
+            reranker = None
+    if candidates:
+        ranked = await retrieval.rank_candidates(reranker, query, candidates)
+    else:
+        ranked = []
+    facts = [
+        dict(c["payload"], score=round(float(c["score"]), 4))
+        for c in ranked if c["kind"] == "fact"
+    ]
+    episodes = [
+        dict(c["payload"], score=round(float(c["score"]), 4))
+        for c in ranked if c["kind"] == "episode"
+    ]
+
+    no_data = False
+    min_score = settings.SEARCH_MIN_SCORE
+    if min_score > 0:
+        facts = [f for f in facts if f["score"] >= min_score]
+        episodes = [e for e in episodes if e["score"] >= min_score]
+        no_data = not facts and not episodes
+
+    facts = facts[:limit]
+    episodes = episodes[: settings.SEARCH_EPISODES_MAX_SHOWN]
+    if facts and episodes and episodes[0]["score"] <= facts[0]["score"]:
+        # Keep the response compact: fewer raw records when facts already answer
+        episodes = episodes[: max(1, settings.SEARCH_EPISODES_MAX_SHOWN // 2)]
+
     topics = [
         {"name": c.get("name"), "summary": c.get("summary"), "memory": ctx.name_of(c.get("group_id"))}
         for c in communities
     ]
-    return {"facts": facts, "topics": topics, "memories": [p["name"] for p in ctx.profiles if p["group_id"] in groups]}
+    return {
+        "facts": facts,
+        "episodes": episodes,
+        "topics": topics,
+        "no_data": no_data,
+        "memories": [p["name"] for p in ctx.profiles if p["group_id"] in groups],
+    }
 
 
 async def _attach_sources(facts: List[Dict[str, Any]], hits) -> List[Dict[str, Any]]:

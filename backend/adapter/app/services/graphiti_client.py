@@ -2000,6 +2000,10 @@ class GraphitiWrapper:
 
             # Provenance: which profile key wrote it, where it was routed from
             provenance = {k: metadata[k] for k in PROVENANCE_KEYS if metadata.get(k)}
+            # Normalized copy of the text for lexical search over raw episodes
+            from app.services.retrieval import normalize_for_search
+
+            provenance["search_text"] = normalize_for_search(text)
             if provenance:
                 await self.client.driver.execute_query(
                     "MATCH (e:Episodic {name: $name, group_id: $g}) SET e += $props",
@@ -2771,7 +2775,21 @@ class GraphitiWrapper:
             logger.info("Graphiti indices and constraints ensured")
         except Exception as e:
             logger.error(f"Failed to build indices: {e}")
+        await self.ensure_search_index()
         await self.fix_sentinel_expired_at()
+
+    async def ensure_search_index(self) -> None:
+        """Fulltext index over normalize_for_search(episode content); creates it once."""
+        from app.services.retrieval import INDEX_NAME
+
+        try:
+            await self.client.driver.execute_query(
+                f"CREATE FULLTEXT INDEX {INDEX_NAME} IF NOT EXISTS "
+                "FOR (e:Episodic) ON EACH [e.search_text]"
+            )
+            logger.info(f"Fulltext index {INDEX_NAME} ensured")
+        except Exception as e:
+            logger.warning(f"Could not create fulltext index {INDEX_NAME}: {e}")
 
     async def fix_sentinel_expired_at(self) -> int:
         """
