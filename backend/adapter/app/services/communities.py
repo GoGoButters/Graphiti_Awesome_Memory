@@ -129,6 +129,26 @@ _CYRILLIC = re.compile(r"[а-яё]", re.I)
 _LATIN = re.compile(r"[a-z]", re.I)
 
 
+def _clean_reply(text: str) -> str:
+    """The proxy may return the answer wrapped in JSON (extraction-style schema)."""
+    import json as _json
+
+    text = (text or "").strip()
+    if text.startswith("{"):
+        try:
+            data = _json.loads(text)
+        except Exception:
+            return text
+        for key in ("name", "title", "summary", "text", "answer", "description"):
+            value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        for value in data.values():
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return text
+
+
 def _language_ok(text: str, language: str) -> bool:
     """Russian text may legitimately keep Latin product names; require Russian prose."""
     if language != "ru":
@@ -214,7 +234,7 @@ class CommunityService:
                 except Exception as e:
                     logger.warning(f"Community text generation failed ({type(e).__name__})")
                     text = ""
-                text = (text or "").strip().strip('"').strip("«»")
+                text = _clean_reply(text).strip('"').strip("«»")
                 if text and _language_ok(text, language):
                     return text
                 if text:
