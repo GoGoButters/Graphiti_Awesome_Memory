@@ -441,18 +441,25 @@ async def search(
     # A cross-encoder score alone cannot tell "shares the topic" from "answers the
     # question" (a password question scores 0.4 on Remnawave facts). Below the
     # confident band, ask the fast model before claiming the memory has an answer.
-    if settings.SEARCH_ANSWER_GATE and reranked and not history and not no_data and (facts or episodes):
+    if settings.SEARCH_ANSWER_GATE and not history and not no_data and (facts or episodes):
         top = max([f["score"] for f in facts[:3]] + [e["score"] for e in episodes[:2]] or [0.0])
-        if top < settings.SEARCH_GATE_BELOW_SCORE:
+        # Without rerank scores nothing separates "related" from "the answer", so
+        # the model decides; with scores it only runs below the confident band.
+        if not reranked or top < settings.SEARCH_GATE_BELOW_SCORE:
             judged = await retrieval.answer_gate(
                 graphiti_client.llm_http, settings.LLM_MODEL,
                 query,
                 [f["fact"] for f in facts[:3]] + [e["text"] for e in episodes[:2]],
             )
             if judged is False:
-                # Relevant records exist, but none states the answer: keep them and
-                # let the caller see that this is context, not the answer.
-                no_direct_answer = True
+                if not reranked:
+                    # No ordering signal at all: report no data instead of noise.
+                    no_data = True
+                    facts, episodes = [], []
+                else:
+                    # Relevant records exist, but none states the answer: keep them
+                    # and let the caller see that this is context, not the answer.
+                    no_direct_answer = True
 
     if facts and episodes and episodes[0]["score"] <= facts[0]["score"]:
         # Keep the response compact: fewer raw records when facts already answer
