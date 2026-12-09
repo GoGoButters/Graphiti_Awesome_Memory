@@ -431,9 +431,9 @@ async def search(
 
     no_data = False
     no_direct_answer = False
-    if not reranked and mode == "rrf" and (facts or episodes):
-        # Without the cross-encoder the order is reciprocal-rank fusion: keep only
-        # entries that actually share a term with the question.
+    if not reranked and (facts or episodes):
+        # Without the cross-encoder neither RRF nor cosine says "relevant": keep
+        # only entries that actually share a term with the question.
         facts = [f for f in facts if retrieval.shares_term(query, f["fact"])]
         episodes = [e for e in episodes if retrieval.shares_term(query, e["text"])]
         if not facts and not episodes:
@@ -462,7 +462,7 @@ async def search(
                 [f["fact"] for f in facts[:3]] + [e["text"] for e in episodes[:2]],
             )
             if judged is False:
-                if not reranked:
+                if mode == "rrf":
                     # No ordering signal at all: report no data instead of noise.
                     no_data = True
                     facts, episodes = [], []
