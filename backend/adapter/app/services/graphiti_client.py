@@ -31,6 +31,7 @@ from graphiti_core.search.search_config_recipes import (
     EDGE_HYBRID_SEARCH_NODE_DISTANCE,
 )
 from graphiti_core.cross_encoder.client import CrossEncoderClient
+from graphiti_core.embedder.openai import OpenAIEmbedder
 from graphiti_core.utils.maintenance import community_operations as _community_ops
 
 from app.core.config import settings
@@ -392,38 +393,38 @@ def _patched_json_loads(s, *args, **kwargs):
 json.loads = _patched_json_loads
 
 
-class CachingEmbedder:
-    """Wraps the embedder with a small LRU cache.
+class CachingEmbedder(OpenAIEmbedder):
+    """OpenAI-compatible embedder with a small LRU cache.
 
     A remote embedding call costs ~1.4 s and dominates recall latency; agent
     questions repeat a lot, so identical texts are answered from memory.
     """
 
-    def __init__(self, inner, size: int = 512):
-        self.inner = inner
-        self.size = size
-        self._cache: "OrderedDict[str, list[float]]" = OrderedDict()
+    def __init__(self, *args, cache_size: int = 512, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.cache_size = cache_size
+        self._cache: OrderedDict[str, list[float]] = OrderedDict()
 
     async def create(self, input_data):
         if not isinstance(input_data, str):
-            return await self.inner.create(input_data)
+            return await super().create(input_data)
         cached = self._cache.get(input_data)
         if cached is not None:
             self._cache.move_to_end(input_data)
             return cached
-        vector = await self.inner.create(input_data)
+        vector = await super().create(input_data)
         self._cache[input_data] = vector
-        if len(self._cache) > self.size:
+        if len(self._cache) > self.cache_size:
             self._cache.popitem(last=False)
         return vector
 
     async def create_batch(self, input_data_list):
-        todo = [t for t in input_data_list if t not in self._cache]
-        if todo:
-            vectors = await self.inner.create_batch(todo)
-            for text, vector in zip(todo, vectors):
+        missing = [t for t in input_data_list if t not in self._cache]
+        if missing:
+            vectors = await super().create_batch(missing)
+            for text, vector in zip(missing, vectors):
                 self._cache[text] = vector
-                if len(self._cache) > self.size:
+                if len(self._cache) > self.cache_size:
                     self._cache.popitem(last=False)
         return [self._cache[t] for t in input_data_list]
 
