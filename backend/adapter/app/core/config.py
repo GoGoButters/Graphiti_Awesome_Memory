@@ -63,9 +63,10 @@ class Settings(BaseSettings):
 
     # Search quality
     SEARCH_MIN_SCORE: float = 0.3  # Min cross-encoder score (0.0 = no filtering)
-    # Cosine similarity floor when the cross-encoder is unavailable. Measured on
-    # the gold set: relevant answers >= 0.68, unrelated <= 0.50.
-    SEARCH_EMBEDDING_MIN_SCORE: float = 0.65
+    # Cosine similarity floor when the cross-encoder is unavailable. Calibrated on
+    # the gold set: 0.65 gives 7/8 abstention but loses weak answers, 0.55 balances
+    # recall and noise while the reranker account is empty.
+    SEARCH_EMBEDDING_MIN_SCORE: float = 0.55
     USE_RERANKER: bool = True  # Use cross-encoder reranker; false = fallback to RRF
     RERANKER_TIMEOUT: int = 6  # seconds; the fusion falls back to RRF on timeout
     RERANKER_MAX_RETRIES: int = 1
