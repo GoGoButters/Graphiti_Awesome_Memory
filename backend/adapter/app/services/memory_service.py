@@ -265,8 +265,9 @@ async def search(
             reranker = graphiti_client.client.cross_encoder
         except Exception:
             reranker = None
+    reranked = False
     if candidates:
-        ranked = await retrieval.rank_candidates(reranker, query, candidates)
+        ranked, reranked = await retrieval.rank_candidates(reranker, query, candidates)
         ranked = retrieval.dedupe_ranked(ranked)
     else:
         ranked = []
@@ -280,7 +281,7 @@ async def search(
     ]
 
     no_data = False
-    min_score = settings.SEARCH_MIN_SCORE
+    min_score = settings.SEARCH_MIN_SCORE if reranked else 0.0
     if min_score > 0:
         facts = [f for f in facts if f["score"] >= min_score]
         episodes = [e for e in episodes if e["score"] >= min_score]
@@ -292,7 +293,7 @@ async def search(
     # A cross-encoder score alone cannot tell "shares the topic" from "answers the
     # question" (a password question scores 0.4 on Remnawave facts). Below the
     # confident band, ask the fast model before claiming the memory has an answer.
-    if settings.SEARCH_ANSWER_GATE and not history and not no_data and (facts or episodes):
+    if settings.SEARCH_ANSWER_GATE and reranked and not history and not no_data and (facts or episodes):
         top = max([f["score"] for f in facts[:3]] + [e["score"] for e in episodes[:2]] or [0.0])
         if top < settings.SEARCH_GATE_BELOW_SCORE:
             judge_llm = graphiti_client.fast_llm

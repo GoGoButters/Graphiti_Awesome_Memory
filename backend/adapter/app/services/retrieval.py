@@ -203,9 +203,13 @@ async def rank_candidates(
     recency_weight: float = 0.0,
     recency_factor: Optional[Callable[[Dict[str, Any]], float]] = None,
 ) -> List[Dict[str, Any]]:
-    """Score every candidate (facts and episodes) with one cross-encoder pass."""
+    """Score every candidate (facts and episodes) with one cross-encoder pass.
+
+    Returns the ranked candidates and whether the cross-encoder was used: without
+    it the scores are RRF ranks and must not be compared with a score threshold.
+    """
     if not candidates:
-        return []
+        return [], False
     scores: List[float]
     if reranker is not None:
         try:
@@ -224,7 +228,7 @@ async def rank_candidates(
         if recency_weight > 0 and recency_factor is not None:
             score = (1 - recency_weight) * score + recency_weight * recency_factor(c)
         c["score"] = score
-    return sorted(candidates, key=lambda c: -c["score"])
+    return sorted(candidates, key=lambda c: -c["score"]), reranker is not None
 
 
 def dedupe_ranked(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -236,19 +240,15 @@ async def gather(*coros):
     return await asyncio.gather(*coros, return_exceptions=True)
 
 
-_GATE_PROMPT = """You verify a memory base before it answers a question.
+_GATE_PROMPT = """Answer the question using only the records below.
 
 Question: {query}
 
-Records from the memory base:
+Records:
 {context}
 
-Reply YES only if one of the records states the fact that was asked for: the
-exact value, name, date, cause, decision or instruction.
-Reply NO if the records are only about the same project, person or topic but do
-not state the requested fact, and NO if they describe related events or
-different values. Do not use outside knowledge.
-Reply with exactly one word: YES or NO."""
+If the records do not state the answer, reply exactly NO_DATA.
+Otherwise reply with the answer itself in one short line, quoting the values."""
 
 
 async def answer_gate(llm_client, query: str, texts: List[str], timeout: float = 6.0) -> Optional[bool]:
@@ -275,10 +275,9 @@ async def answer_gate(llm_client, query: str, texts: List[str], timeout: float =
         return None
     if isinstance(response, dict):
         response = response.get("answer") or response.get("content") or str(response)
-    answer = str(response).strip().upper()
-    if answer.startswith("YES"):
-        return True
-    if answer.startswith("NO"):
+    answer = str(response).strip()
+    if answer.upper().startswith("NO_DATA") or answer.upper().startswith("NO DATA"):
         return False
-    logger.info(f"Answer gate gave an unexpected reply: {answer[:60]!r}")
+    if answer:
+        return True
     return None
