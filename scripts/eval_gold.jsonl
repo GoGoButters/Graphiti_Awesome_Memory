@@ -28,3 +28,16 @@
 {"id": "C3", "category": "cross-agent", "query": "алгоритмы TG Ads stop_xtr в Proteus CC", "must_all": ["stop_xtr"], "note": "exact token"}
 {"id": "C4", "category": "cross-agent", "query": "репозиторий subscription-page приватизирован", "must_all": ["subscription-page"], "note": "opencode record"}
 {"id": "C5", "category": "cross-agent", "query": "нода Czech Autovpn IP и NetBird", "must_all": ["czech"], "note": "node + netbird"}
+{"id": "F11", "category": "factual", "query": "вебхук выдачи подписки compton", "must_all": ["reviews.tech-news24.space"], "note": "exact URL host"}
+{"id": "F12", "category": "factual", "query": "какой профиль клиента при триале compton Incy", "must_all": ["incy android"], "note": "exact value"}
+{"id": "F13", "category": "factual", "query": "релей подписки compton на LandVPS", "must_all": ["194.117.80.31", "landvps"], "note": "IP + hoster"}
+{"id": "F14", "category": "factual", "query": "systemd-юнит релея compton", "must_all": ["compton-relay.service"], "note": "unit name"}
+{"id": "F15", "category": "factual", "query": "какой образ используется для страницы подписки Remnawave", "must_all": ["remnawave-subscription-custom:prod-20261126c"], "note": "exact image tag"}
+{"id": "F16", "category": "factual", "query": "сколько пиров в NetBird-сети после расширения", "must_all": ["netbird", "22"], "note": "peer count"}
+{"id": "F17", "category": "factual", "query": "под каким пользователем SSH на 192.168.1.107", "must_all": ["docker@192.168.1.107"], "note": "user@host"}
+{"id": "F18", "category": "factual", "query": "какой SSH-ключ для Yandex CDN", "must_all": ["id_moscow_node"], "note": "key name"}
+{"id": "M6", "category": "multi-hop", "query": "как устроен обход белых списков через Yandex CDN", "must_all": ["xhttp"], "note": "whitelist bypass transport"}
+{"id": "C6", "category": "cross-agent", "query": "что opencode писал про Proteus Control Center", "must_all": ["control center"], "note": "opencode record"}
+{"id": "N6", "category": "negative", "query": "какой пароль от Wi-Fi у Вадима", "must_all": [], "expect_empty": true, "note": "secret, not recorded"}
+{"id": "N7", "category": "negative", "query": "сколько стоят акции Nvidia сегодня", "must_all": [], "expect_empty": true, "note": "live market data"}
+{"id": "N8", "category": "negative", "query": "какая завтра погода в Хельсинки", "must_all": [], "expect_empty": true, "note": "weather"}
