@@ -56,15 +56,16 @@ Same memory, same questions, legacy pipeline vs now (two runs each, identical wi
 | hit@8 | 77.1 % | **94.3 %** | +17.2 pp |
 | MRR | 0.669 | **0.868** | +0.20 |
 | Abstention on negatives | 5/8 | **8/8** | +37.5 pp |
-| Latency p50 / p95 | 2.7 s / 4.4 s | 3.7–4.1 s / 6.9–7.3 s | +1 s / +2.5 s |
+| Latency p50 / p95 | 2.7 s / 4.4 s | 3.2–4.3 s / 6.8–7.3 s | +1 s / +2.5 s |
 | Answer size | ~143 tok | ~310 tok | +167 tok |
 
 By category after the change: factual 94.4 % hit@8, multi-hop 100 %, temporal 80 %, cross-agent
 100 %, negatives 8/8 abstained.
 
-The two remaining retrieval misses are known and do not come from search: `F9` (the record with the
-test-stand IP exists but does not surface above unrelated "white list" records) and `T4` (the
-`Sync/Shadow` removal is described in a summary, not in a fact).
+The two remaining retrieval misses are known: `F9` — the record with the test-stand IP exists and is
+pulled in by the value pass, but the reranker still puts broader "white list" records above it;
+`T4` — the `Sync/Shadow` removal is described in a summary, not in a fact or a record that matches
+the Russian wording of the question.
 
 ## Latency
 
