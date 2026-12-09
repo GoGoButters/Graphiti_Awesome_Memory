@@ -22,6 +22,10 @@ async def main_async(groups, backup: bool) -> None:
         stats = await service.write_archive(await service.list_groups(), path)
         print(f"backup: {path} ({stats})")
 
+    if "--no-llm" in sys.argv:
+        graphiti_client.communities.offline = True
+        print("offline: topic names and summaries are built from the members")
+
     targets = groups or await graphiti_client.communities.groups()
     for group_id in targets:
         language = await graphiti_client.communities.language(group_id)

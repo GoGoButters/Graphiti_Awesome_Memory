@@ -177,6 +177,8 @@ class CommunityService:
         # graphiti client always parses a JSON object out of the reply.
         self.text_llm = text_llm
         self.model = model
+        # offline: skip model calls and build topic text from the members themselves
+        self.offline = False
         self._language: Dict[str, Tuple[str, float]] = {}
         self.embedder = embedder
         self._lock = asyncio.Lock()
@@ -216,7 +218,7 @@ class CommunityService:
     async def _text(self, prompt: str, fallback: str, language: str, max_tokens: int = 1200,
                     timeout: float = 8.0) -> str:
         """One plain-text completion, retried once when the language is ignored."""
-        if self.text_llm is None:
+        if self.text_llm is None or self.offline:
             return fallback
         async with self._sem:
             for attempt in (1, 2):
