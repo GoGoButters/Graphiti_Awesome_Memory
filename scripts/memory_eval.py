@@ -105,6 +105,13 @@ def _pct(values: List[float], q: float) -> float:
     return ordered[lo] + (ordered[hi] - ordered[lo]) * (k - lo)
 
 
+async def _apply_stored_settings() -> None:
+    """Use the same settings the server applies from the store (UI), not code defaults."""
+    from app.services import settings_service
+
+    await settings_service.load()
+
+
 async def _make_ctx(profile: str):
     from app.core.auth import ProfileContext
     from app.services.platform import store
@@ -173,6 +180,7 @@ async def run(args) -> Dict[str, Any]:
         wanted = {s.strip() for s in args.categories.split(",")}
         cases = [c for c in cases if c.get("category") in wanted]
 
+    await _apply_stored_settings()
     llm = None
     if args.reader:
         from app.services.graphiti_client import graphiti_client
