@@ -42,6 +42,9 @@ FIELDS: List[Dict[str, Any]] = [
     {"key": "LLM_MAX_TOKENS", "group": "extraction", "type": "int", "label": "Лимит токенов ответа"},
     {"key": "SKIP_TRIVIAL_MESSAGES", "group": "extraction", "type": "bool",
      "label": "Пропускать пустые сообщения", "help": "«ок», «спасибо» и подобное не отправляются в LLM."},
+    {"key": "MEMORY_LANGUAGE", "group": "extraction", "type": "select",
+     "options": ["auto", "ru", "en", "de", "fi"],
+     "label": "Язык памяти", "help": "auto — язык, на котором написано большинство записей."},
     # Search
     {"key": "USE_RERANKER", "group": "search", "type": "bool", "label": "Использовать реранкер"},
     {"key": "RERANKER_TIMEOUT", "group": "search", "type": "int", "label": "Таймаут реранкера, с"},

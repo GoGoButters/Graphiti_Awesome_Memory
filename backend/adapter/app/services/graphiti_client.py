@@ -1832,7 +1832,10 @@ class GraphitiWrapper:
             cross_encoder=reranker,
             graph_driver=self._driver,
         )
-        self.communities = CommunityService(self._driver, community_llm_client, embedder)
+        self.communities = CommunityService(
+            self._driver, community_llm_client, embedder,
+            text_llm=llm_async_client, model=settings.LLM_FAST_MODEL,
+        )
         self.fast_llm = community_llm_client
         self.llm_http = llm_async_client
         self._episode_semaphore = None  # picks up EPISODE_CONCURRENCY changes

@@ -27,6 +27,8 @@ State per group lives in Neo4j (:CommunityState), so restarts lose nothing.
 
 import asyncio
 import logging
+import re
+import time
 import uuid as uuid_lib
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -94,10 +96,60 @@ def _member_text(name: Optional[str], summary: Optional[str], limit: int) -> str
     return text[:limit]
 
 
+_LANG_NAMES = {
+    "ru": "Russian", "en": "English", "de": "German", "fi": "Finnish", "fr": "French",
+    "es": "Spanish", "it": "Italian", "pl": "Polish", "uk": "Ukrainian", "et": "Estonian",
+}
+
+_SUMMARY_PROMPT = """You merge notes into one information-dense paragraph.
+
+Language: write in {language}. Do not translate names, IP addresses, version numbers,
+file paths or command names.
+Rules: keep concrete facts, numbers and dates; drop repetitions; no preamble, no
+meta-words ("this summary", "the text describes"); at most {chars} characters.
+
+Notes:
+{notes}
+
+Reply with the paragraph only."""
+
+_NAME_PROMPT = """Name the topic of the notes below.
+
+Language: {language}.
+Format: a short noun phrase, 2 to 6 words, no final period.
+Never start with "The summary", "This", "Summary", "Описание", "Тема", "Сводка".
+Prefer the concrete subject (service, host, project, person), not the activity.
+
+Notes:
+{notes}
+
+Reply with the name only, in {language}."""
+
+_CYRILLIC = re.compile(r"[а-яё]", re.I)
+_LATIN = re.compile(r"[a-z]", re.I)
+
+
+def _language_share(text: str) -> float:
+    cyr = len(_CYRILLIC.findall(text))
+    lat = len(_LATIN.findall(text))
+    return cyr / (cyr + lat) if (cyr + lat) else 1.0
+
+
+def detect_language(*texts: str) -> str:
+    """'ru' when the text is mostly Cyrillic, otherwise 'en'."""
+    joined = " ".join(t for t in texts if t)
+    return "ru" if _language_share(joined) >= 0.5 else "en"
+
+
 class CommunityService:
-    def __init__(self, driver, llm_client, embedder):
+    def __init__(self, driver, llm_client, embedder, text_llm=None, model: str = ""):
         self.driver = driver
         self.llm = llm_client
+        # Raw OpenAI-compatible client: summaries and names are plain text, and the
+        # graphiti client always parses a JSON object out of the reply.
+        self.text_llm = text_llm
+        self.model = model
+        self._language: Dict[str, Tuple[str, float]] = {}
         self.embedder = embedder
         self._lock = asyncio.Lock()
         self._sem = asyncio.Semaphore(max(1, settings.COMMUNITY_LLM_CONCURRENCY))
@@ -112,24 +164,70 @@ class CommunityService:
     # LLM primitives (fast model, counted against the run budget)
     # ------------------------------------------------------------------
 
-    async def _pair(self, left: str, right: str) -> str:
-        async with self._sem:
-            self._budget.used += 1
+    async def language(self, group_id: str, sample_texts: Optional[List[str]] = None) -> str:
+        """Language of a memory: the setting, or what its records mostly use."""
+        if settings.MEMORY_LANGUAGE and settings.MEMORY_LANGUAGE != "auto":
+            return settings.MEMORY_LANGUAGE
+        cached = self._language.get(group_id)
+        if cached and time.time() - cached[1] < 600:
+            return cached[0]
+        texts = sample_texts or []
+        if not texts:
             try:
-                return await _community_ops.summarize_pair(self.llm, (left, right))
-            except Exception as e:
-                logger.warning(f"Community summarize_pair failed, concatenating: {e}")
-                return truncate_at_sentence(f"{left} {right}", MAX_SUMMARY_CHARS)
+                records = await self._q(
+                    "MATCH (e:Episodic {group_id: $g}) RETURN e.content AS c "
+                    "ORDER BY e.created_at DESC LIMIT 25", g=group_id
+                )
+                texts = [r["c"] or "" for r in records]
+            except Exception:
+                texts = []
+        lang = detect_language(*texts)
+        self._language[group_id] = (lang, time.time())
+        return lang
 
-    async def _name(self, summary: str, fallback: str) -> str:
+    async def _text(self, prompt: str, fallback: str, language: str, max_tokens: int = 400) -> str:
+        """One plain-text completion, retried once when the language is ignored."""
+        if self.text_llm is None:
+            return fallback
         async with self._sem:
-            self._budget.used += 1
-            try:
-                name = await _community_ops.generate_summary_description(self.llm, summary)
-            except Exception as e:
-                logger.warning(f"Community name generation failed: {e}")
-                name = ""
-        return (name or fallback).strip()[:200]
+            for attempt in (1, 2):
+                self._budget.used += 1
+                try:
+                    response = await asyncio.wait_for(
+                        self.text_llm.chat.completions.create(
+                            model=self.model,
+                            messages=[{"role": "user", "content": prompt}],
+                            max_tokens=max_tokens,
+                            temperature=0.2,
+                        ),
+                        timeout=45,
+                    )
+                    text = (response.choices[0].message.content or "").strip()
+                except Exception as e:
+                    logger.warning(f"Community text generation failed ({type(e).__name__})")
+                    text = ""
+                if text and (language != "ru" or _language_share(text) >= 0.5):
+                    return text
+                if attempt == 1:
+                    prompt += ("\n\nIMPORTANT: the whole answer must be in "
+                               f"{_LANG_NAMES.get(language, language)}, no English words.")
+            return fallback
+
+    async def _pair(self, left: str, right: str, language: str = "ru") -> str:
+        prompt = _SUMMARY_PROMPT.format(language=_LANG_NAMES.get(language, language),
+                                        chars=MAX_SUMMARY_CHARS, notes=f"- {left}\n- {right}")
+        merged = await self._text(prompt, truncate_at_sentence(f"{left} {right}", MAX_SUMMARY_CHARS),
+                                  language)
+        return truncate_at_sentence(merged, MAX_SUMMARY_CHARS)
+
+    async def _name(self, summary: str, fallback: str, language: str = "ru") -> str:
+        prompt = _NAME_PROMPT.format(language=_LANG_NAMES.get(language, language), notes=summary[:2000])
+        name = await self._text(prompt, fallback, language, max_tokens=32)
+        name = name.strip().strip('"').strip("«»").rstrip(".")
+        bad_start = ("the summary", "this summary", "summary", "описание", "сводка", "тема:")
+        if not name or name.lower().startswith(bad_start) or len(name) > 120:
+            name = fallback
+        return name[:200]
 
     async def _embed(self, name: str) -> Optional[List[float]]:
         try:
@@ -138,23 +236,23 @@ class CommunityService:
             logger.warning(f"Community name embedding failed: {e}")
             return None
 
-    async def _summarize(self, texts: List[str]) -> str:
+    async def _summarize(self, texts: List[str], language: str = "ru") -> str:
         """Upstream map-reduce: len(texts) - 1 pair calls."""
         summaries = [t for t in texts if t] or [""]
         while len(summaries) > 1:
             odd = summaries.pop() if len(summaries) % 2 else None
             half = len(summaries) // 2
             merged = await asyncio.gather(
-                *[self._pair(a, b) for a, b in zip(summaries[:half], summaries[half:])]
+                *[self._pair(a, b, language) for a, b in zip(summaries[:half], summaries[half:])]
             )
             summaries = list(merged) + ([odd] if odd is not None else [])
         return truncate_at_sentence(summaries[0], MAX_SUMMARY_CHARS)
 
-    async def _describe(self, texts: List[str]) -> Tuple[str, str, Optional[List[float]]]:
+    async def _describe(self, texts: List[str], language: str = "ru") -> Tuple[str, str, Optional[List[float]]]:
         """Summary, name and name embedding for a set of member texts."""
-        summary = await self._summarize(texts)
+        summary = await self._summarize(texts, language)
         fallback = texts[0].split(":", 1)[0] if texts else "Community"
-        name = await self._name(summary, fallback)
+        name = await self._name(summary, fallback, language)
         return summary, name, await self._embed(name)
 
     @staticmethod
@@ -300,8 +398,9 @@ class CommunityService:
             texts = await self._texts_for(
                 group_id, record["members"], settings.COMMUNITY_SUMMARY_MAX_MEMBERS
             )
+            language = await self.language(group_id, texts)
             summary, name, embedding = (
-                await self._describe(texts) if texts else ("", "", None)
+                await self._describe(texts, language) if texts else ("", "", None)
             )
             if texts and embedding is None:
                 continue  # stays pending: a swap must never drop a cluster on a transient failure

@@ -58,10 +58,13 @@ class Settings(BaseSettings):
     # Extraction quality
     CUSTOM_EXTRACTION_INSTRUCTIONS: str = ""
 
+    # Language of facts, records and topic summaries ("auto" = as written in the records)
+    MEMORY_LANGUAGE: str = "auto"
+
     # Search quality
     SEARCH_MIN_SCORE: float = 0.2  # Min cross-encoder score (0.0 = no filtering)
     USE_RERANKER: bool = True  # Use cross-encoder reranker; false = fallback to RRF
-    RERANKER_TIMEOUT: int = 4  # seconds; the fusion falls back to RRF on timeout
+    RERANKER_TIMEOUT: int = 5  # seconds; the fusion falls back to RRF on timeout
     RERANKER_MAX_RETRIES: int = 1
     # Raw episode text in recall: exact values that extraction left in the record
     SEARCH_EPISODES_ENABLED: bool = True

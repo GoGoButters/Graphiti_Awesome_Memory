@@ -421,6 +421,13 @@ async def search(
 
     no_data = False
     no_direct_answer = False
+    if not reranked and (facts or episodes):
+        # Without the cross-encoder the order is reciprocal-rank fusion: keep only
+        # entries that actually share a term with the question.
+        facts = [f for f in facts if retrieval.shares_term(query, f["fact"])]
+        episodes = [e for e in episodes if retrieval.shares_term(query, e["text"])]
+        if not facts and not episodes:
+            no_data = True
     min_score = settings.SEARCH_MIN_SCORE if reranked else 0.0
     if min_score > 0:
         facts = [f for f in facts if f["score"] >= min_score]

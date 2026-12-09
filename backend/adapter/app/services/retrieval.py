@@ -183,6 +183,20 @@ def asked_value_types(query: str) -> List[str]:
     return [name for name, asks, _has in _VALUE_TYPES if asks.search(query or "")]
 
 
+def shares_term(query: str, text: str) -> bool:
+    """Lexical overlap: does the text contain any distinctive query term?
+
+    Used when the cross-encoder is unavailable: RRF scores say nothing about
+    relevance, so a question about something absent must not return the graph's
+    closest neighbours.
+    """
+    terms = [t for t in _query_terms(query) if len(t) >= 4]
+    if not terms:
+        return True
+    normalized = normalize_for_search(text)
+    return any(t in normalized for t in terms)
+
+
 def value_boost(query: str, text: str) -> float:
     """Reward a candidate that contains the kind of value the query asks for.
 
@@ -363,7 +377,7 @@ reply exactly NO_DATA. Do not use outside knowledge. Plain text, no JSON."""
 
 
 async def answer_gate(client, model: str, query: str, texts: List[str],
-                     timeout: float = 3.0) -> Optional[bool]:
+                     timeout: float = 5.0) -> Optional[bool]:
     """Ask a model to answer the query from the records, or say NO_DATA.
 
     Uses the raw OpenAI-compatible client: graphiti's LLMClient always parses a
