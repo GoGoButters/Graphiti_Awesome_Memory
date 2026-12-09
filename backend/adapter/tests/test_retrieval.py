@@ -160,7 +160,8 @@ def test_rank_candidates_falls_back_to_embeddings():
 
     class Embedder:
         async def create_batch(self, texts):
-            return [[1.0, 0.0], [0.0, 1.0], [1.0, 0.0]]
+            # query, "a", "b": "a" is the closest to the query vector
+            return [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
 
     candidates = [{"kind": "fact", "text": "a"}, {"kind": "episode", "text": "b"}]
     ranked, mode = asyncio.run(

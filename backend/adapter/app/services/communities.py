@@ -179,9 +179,16 @@ def _language_share(text: str) -> float:
 
 
 def detect_language(*texts: str) -> str:
-    """'ru' when the text is mostly Cyrillic, otherwise 'en'."""
+    """'ru' when the text is mostly Cyrillic, otherwise 'en'.
+
+    Product and host names stay Latin, so Russian prose is recognised even when a
+    third of the words are English identifiers.
+    """
     joined = " ".join(t for t in texts if t)
-    return "ru" if _language_share(joined) >= 0.5 else "en"
+    cyr_words = re.findall(r"[а-яё]{3,}", joined.lower())
+    if _language_share(joined) >= 0.5:
+        return "ru"
+    return "ru" if _language_share(joined) >= 0.3 and len(cyr_words) >= 2 else "en"
 
 
 class CommunityService:
@@ -306,16 +313,36 @@ class CommunityService:
             return None
 
     async def _summarize(self, texts: List[str], language: str = "ru") -> str:
-        """Upstream map-reduce: len(texts) - 1 pair calls."""
-        summaries = [t for t in texts if t] or [""]
-        while len(summaries) > 1:
-            odd = summaries.pop() if len(summaries) % 2 else None
-            half = len(summaries) // 2
-            merged = await asyncio.gather(
-                *[self._pair(a, b, language) for a, b in zip(summaries[:half], summaries[half:])]
-            )
-            summaries = list(merged) + ([odd] if odd is not None else [])
-        return truncate_at_sentence(summaries[0], MAX_SUMMARY_CHARS)
+        """One call over the leading members when we own the text client.
+
+        The old map-reduce made len(texts) - 1 calls per topic, which a slow or
+        rate-limited model turns into hours. The first members carry the topic
+        (they are ordered by connectivity), so one call is enough. Without a raw
+        client (tests, custom wiring) graphiti's own prompts are used as before.
+        """
+        members = [t for t in texts if t]
+        if not members:
+            return ""
+        bodies = [_member_body(m) for m in members[:5]]
+        fallback = truncate_at_sentence("; ".join(b for b in bodies if b), MAX_SUMMARY_CHARS)
+        if self.offline:
+            return fallback
+        if self.text_llm is None:
+            summaries = list(members)
+            while len(summaries) > 1:
+                odd = summaries.pop() if len(summaries) % 2 else None
+                half = len(summaries) // 2
+                merged = await asyncio.gather(
+                    *[self._pair(a, b, language) for a, b in zip(summaries[:half], summaries[half:])]
+                )
+                summaries = list(merged) + ([odd] if odd is not None else [])
+            return truncate_at_sentence(summaries[0], MAX_SUMMARY_CHARS)
+        prompt = _SUMMARY_PROMPT.format(
+            language=_LANG_NAMES.get(language, language), chars=MAX_SUMMARY_CHARS,
+            notes="\n".join(f"- {t}" for t in members[:10]),
+        )
+        merged = await self._text(prompt, fallback, language, timeout=8)
+        return truncate_at_sentence(merged, MAX_SUMMARY_CHARS)
 
     async def _describe(self, texts: List[str], language: str = "ru") -> Tuple[str, str, Optional[List[float]]]:
         """Summary, name and name embedding for a set of member texts."""

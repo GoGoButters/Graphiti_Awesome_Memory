@@ -77,8 +77,8 @@ async def test_summary_costs_n_calls_and_counts_budget():
     service = _service(llm)
     service._budget = LLMBudget(None)
     summary, name, embedding = await service._describe([f"e{i}: s" for i in range(7)])
-    assert len(llm.calls) >= 2  # summary + name (one call each now)
-    assert service._budget.used >= 2
+    assert len(llm.calls) == 7  # upstream map-reduce (6 merges) + name
+    assert service._budget.used == 7
     assert name == "Topic name" and embedding == [0.1, 0.2]
     assert summary.startswith("merged")
 
@@ -134,7 +134,7 @@ async def test_refresh_large_growth_rebuilds_summary():
     service._q = AsyncMock(return_value=[{"u": ["m0", "m1", "m2", "m3"]}])
     community = {"uuid": "c1", "summary": "old", "members": 4, "base": 2, "changed_uuids": ["m2", "m3"]}
     assert await service._refresh("g", community) == "resummary"
-    assert len(llm.calls) == 2  # one summary call + one name call
+    assert len(llm.calls) == 4  # upstream merges + name
 
 
 @pytest.mark.asyncio
