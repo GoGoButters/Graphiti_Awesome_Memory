@@ -250,6 +250,7 @@ async def episode_candidates(
     # records that actually carry such a value are in the pool (BM25 may rank a
     # discussion of the subject above the record with the value).
     subject_terms = [t for t in terms if len(t) >= 4][:5]
+    key_term = (max(subject_terms, key=len)[:4] if subject_terms else "")
     for value_type in asked_value_types(query):
         pattern = _VALUE_REGEXES.get(value_type)
         if not pattern:
@@ -258,12 +259,12 @@ async def episode_candidates(
             """
             MATCH (e:Episodic)
             WHERE e.group_id IN $groups AND e.search_text =~ $re
-              AND any(t IN $terms WHERE e.search_text CONTAINS t)
+              AND e.search_text CONTAINS $term
             RETURN e.uuid AS uuid, e.group_id AS g, e.content AS content,
                    e.created_at AS t, e.written_by AS by, 1.0 AS s
             ORDER BY e.created_at DESC LIMIT $n
             """,
-            re=pattern, terms=subject_terms, n=limit, pass_name="value",
+            re=pattern, term=key_term, n=limit * 2, pass_name="value",
         )
 
     if not results:
