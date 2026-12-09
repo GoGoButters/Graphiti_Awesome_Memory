@@ -104,6 +104,9 @@ async def memory_recall(query: str, limit: int = 8, history: bool = False, memor
             where = f" [{t['memory']}]" if many else ""
             summary = (t["summary"] or "").replace("\n", " ")[:300]
             lines.append(f"- **{t['name']}**{where}: {summary}")
+    if r.get("no_direct_answer"):
+        lines.append("## No direct answer")
+        lines.append("No record states the answer directly; these related records are all this memory has.")
     if r["facts"]:
         lines.append("## Facts")
         for f in r["facts"]:

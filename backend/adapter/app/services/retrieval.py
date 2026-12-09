@@ -252,8 +252,10 @@ Question: {query}
 Records:
 {context}
 
-If the records do not state the answer, reply exactly NO_DATA.
-Otherwise reply with the answer itself in one short line, quoting the values."""
+If one of the records states the fact that was asked for (the exact value, name,
+date, cause, decision or instruction), reply with that fact in one short line.
+If they are only about the same subject but do not state the requested fact,
+reply exactly NO_DATA. Do not use outside knowledge. Plain text, no JSON."""
 
 
 async def answer_gate(client, model: str, query: str, texts: List[str],

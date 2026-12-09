@@ -288,6 +288,7 @@ async def search(
     ]
 
     no_data = False
+    no_direct_answer = False
     if _SECRET_QUERY.search(query):
         return {"facts": [], "episodes": [], "topics": [], "no_data": True,
                 "memories": [p["name"] for p in ctx.profiles if p["group_id"] in groups]}
@@ -312,8 +313,9 @@ async def search(
                 [f["fact"] for f in facts[:3]] + [e["text"] for e in episodes[:2]],
             )
             if judged is False:
-                no_data = True
-                facts, episodes = [], []
+                # Relevant records exist, but none states the answer: keep them and
+                # let the caller see that this is context, not the answer.
+                no_direct_answer = True
 
     if facts and episodes and episodes[0]["score"] <= facts[0]["score"]:
         # Keep the response compact: fewer raw records when facts already answer
@@ -328,6 +330,7 @@ async def search(
         "episodes": episodes,
         "topics": topics,
         "no_data": no_data,
+        "no_direct_answer": no_direct_answer,
         "memories": [p["name"] for p in ctx.profiles if p["group_id"] in groups],
     }
 

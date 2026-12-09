@@ -49,6 +49,31 @@ def _norm(text: str) -> str:
     return re.sub(r"(?<=\d) (?=\d)", "", text)
 
 
+def _flatten_answer(text: str) -> str:
+    """The proxy sometimes wraps the answer in JSON; concatenate its string values."""
+    stripped = text.strip()
+    if not stripped.startswith(("{", "[")):
+        return text
+    try:
+        data = json.loads(stripped)
+    except Exception:
+        return text
+    parts: List[str] = []
+
+    def walk(node) -> None:
+        if isinstance(node, str):
+            parts.append(node)
+        elif isinstance(node, dict):
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(data)
+    return " ".join(parts) or text
+
+
 def _candidate_texts(hit: Dict[str, Any]) -> str:
     parts = [hit.get("fact") or ""]
     if hit.get("source"):
@@ -128,7 +153,7 @@ async def _read_answer(client, model: str, query: str, facts, episodes) -> Dict[
     except Exception as e:
         return {"answer": f"ERROR {type(e).__name__}", "ok": False}
     lowered = text.lower()
-    return {"answer": text[:500], "no_data": "no_data" in lowered or "no data" in lowered}
+    return {"answer": text[:800], "no_data": "no_data" in lowered or "no data" in lowered}
 
 
 async def run(args) -> Dict[str, Any]:
@@ -202,10 +227,11 @@ async def run(args) -> Dict[str, Any]:
         if args.reader and error is None:
             read = await _read_answer(llm.llm_http, settings.LLM_MODEL, case["query"],
                                       raw_facts, raw_episodes)
+            read["answer_text"] = _flatten_answer(read.get("answer") or "")
             if case.get("expect_empty"):
                 read["ok"] = bool(read.get("no_data"))
             else:
-                answer = _norm(read.get("answer") or "")
+                answer = _norm(read.get("answer_text") or "")
                 read["ok"] = all(_norm(x) in answer for x in case.get("must_all") or [])
         rows.append({
             "id": case["id"],
