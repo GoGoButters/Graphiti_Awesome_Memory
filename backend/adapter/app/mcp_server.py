@@ -96,8 +96,8 @@ async def memory_recall(query: str, limit: int = 8, history: bool = False, memor
     many = len(r["memories"]) > 1
     lines = []
     if r.get("no_data"):
-        return (f"Nothing in memory answers '{query}': no fact or record is relevant enough. "
-                "Say that the memory has no data instead of guessing.")
+        lines.append(f"Nothing in memory answers '{query}': no fact or record is relevant enough. "
+                     "Say that the memory has no data instead of guessing.")
     if r["topics"]:
         lines.append("## Topics")
         for t in r["topics"]:

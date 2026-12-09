@@ -29,9 +29,8 @@ _background: set = set()
 # Secrets are never stored (see the AGENTS policy), so a lookup for one must not
 # return unrelated facts as if they were the answer.
 _SECRET_QUERY = re.compile(
-    r"(?i)(парол\w*|password|passwd|pwd|секрет\w*|secret|token|токен|credential\w*|"
-    r"private[ _-]?key|api[ _-]?key|bearer|ssh[ _-]?key|приватн\w+ ключ|"
-    r"root.{0,20}(парол|password))"
+    r"(?i)(парол\w*|password|passwd|секрет\w*|credential\w*|private[ _-]?key|"
+    r"api[ _-]?key|ssh[ _-]?key|приватн\w+ ключ|root.{0,20}(парол|password))"
 )
 
 
@@ -191,6 +190,12 @@ async def search(
     memory: Optional[str] = None,
 ) -> Dict[str, Any]:
     require_models()
+    if _SECRET_QUERY.search(query or ""):
+        # Secrets are never stored (platform policy), so a lookup for one must not
+        # return related facts as if they answered the question.
+        return {"facts": [], "episodes": [], "topics": [], "no_data": True,
+                "no_direct_answer": False,
+                "memories": [p["name"] for p in ctx.profiles]}
     if memory:
         target = ctx.find(memory)
         if not target:
@@ -265,6 +270,17 @@ async def search(
                 "uuid": e["uuid"],
             })
 
+    if history:
+        # History keeps the previous behaviour: no fusion, dedupe, floor or gate,
+        # so outdated versions and their sources are all returned.
+        topics = [
+            {"name": c.get("name"), "summary": c.get("summary"), "memory": ctx.name_of(c.get("group_id"))}
+            for c in communities
+        ]
+        return {"facts": facts[:limit], "episodes": [], "topics": topics,
+                "no_data": False, "no_direct_answer": False, "degraded": False,
+                "memories": [p["name"] for p in ctx.profiles if p["group_id"] in groups]}
+
     # One cross-encoder pass over facts and episodes makes their scores comparable
     # and gives the abstention threshold a single scale to work with.
     candidates = [
@@ -297,9 +313,6 @@ async def search(
 
     no_data = False
     no_direct_answer = False
-    if _SECRET_QUERY.search(query):
-        return {"facts": [], "episodes": [], "topics": [], "no_data": True,
-                "memories": [p["name"] for p in ctx.profiles if p["group_id"] in groups]}
     min_score = settings.SEARCH_MIN_SCORE if reranked else 0.0
     if min_score > 0:
         facts = [f for f in facts if f["score"] >= min_score]
@@ -339,6 +352,7 @@ async def search(
         "topics": topics,
         "no_data": no_data,
         "no_direct_answer": no_direct_answer,
+        "degraded": bool(candidates) and not reranked,
         "memories": [p["name"] for p in ctx.profiles if p["group_id"] in groups],
     }
 

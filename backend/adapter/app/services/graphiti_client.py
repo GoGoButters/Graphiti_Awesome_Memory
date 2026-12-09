@@ -439,6 +439,13 @@ class RemoteRerankerClient(CrossEncoderClient):
                 delay = 0.4 * (2 ** attempt)
                 logger.warning(f"Reranker {status}, retry in {delay:.1f}s ({attempt + 1}/{attempts})")
                 await asyncio.sleep(delay)
+            except (httpx.TimeoutException, httpx.ConnectError) as e:
+                if attempt == attempts - 1:
+                    raise
+                delay = 0.4 * (2 ** attempt)
+                logger.warning(f"Reranker {type(e).__name__}, retry in {delay:.1f}s "
+                               f"({attempt + 1}/{attempts})")
+                await asyncio.sleep(delay)
         return []
 
     async def _rank_once(self, query: str, passages: list[str]) -> list[tuple[str, float]]:

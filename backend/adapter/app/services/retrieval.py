@@ -149,6 +149,128 @@ def dedupe_ranked(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return _dedupe(candidates)
 
 
+async def episode_candidates(
+    driver,
+    groups: List[str],
+    query: str,
+    limit: int = 10,
+    written_by_names: Optional[Dict[str, str]] = None,
+) -> List[Dict[str, Any]]:
+    """Episodes matching the query by full text (BM25) plus exact identifier passes."""
+    terms = _query_terms(query)
+    if not terms:
+        return []
+    results: Dict[str, Dict[str, Any]] = {}
+
+    async def _collect(cypher: str, **params) -> None:
+        try:
+            res = await driver.execute_query(cypher, groups=groups, **params)
+        except Exception as e:
+            logger.warning(f"Episode search step failed: {type(e).__name__}")
+            return
+        for r in res.records:
+            uuid = r["uuid"]
+            if uuid in results:
+                results[uuid]["sources"].add(params.get("pass_name", "bm25"))
+                continue
+            results[uuid] = {
+                "uuid": uuid,
+                "text": _snippet(r["content"] or "", terms),
+                "content": r["content"] or "",
+                "group_id": r["g"],
+                "created_at": r["t"],
+                "written_by": r.get("by"),
+                "score": float(r["s"]),
+                "sources": {params.get("pass_name", "bm25")},
+            }
+
+    await _collect(
+        f"""
+        CALL db.index.fulltext.queryNodes('{INDEX_NAME}', $q) YIELD node, score
+        WHERE node.group_id IN $groups
+        RETURN node.uuid AS uuid, node.group_id AS g, node.content AS content,
+               node.created_at AS t, node.written_by AS by, score AS s
+        ORDER BY score DESC LIMIT $n
+        """,
+        q=_lucene_query(terms), n=limit * 3, pass_name="bm25",
+    )
+
+    await asyncio.gather(*[
+        _collect(
+            """
+            MATCH (e:Episodic)
+            WHERE e.group_id IN $groups AND e.search_text CONTAINS $term
+            RETURN e.uuid AS uuid, e.group_id AS g, e.content AS content,
+                   e.created_at AS t, e.written_by AS by, 1.0 AS s
+            ORDER BY e.created_at DESC LIMIT $n
+            """,
+            term=ident, n=limit, pass_name="exact",
+        )
+        for ident in _identifiers(terms)
+    ])
+
+    if not results:
+        # No normalized index yet (fresh instance): fall back to the raw index
+        await _collect(
+            """
+            CALL db.index.fulltext.queryNodes('episode_content', $q) YIELD node, score
+            WHERE node.group_id IN $groups
+            RETURN node.uuid AS uuid, node.group_id AS g, node.content AS content,
+                   node.created_at AS t, node.written_by AS by, score AS s
+            ORDER BY score DESC LIMIT $n
+            """,
+            q=_lucene_query(terms), n=limit * 3, pass_name="raw",
+        )
+
+    ranked = sorted(results.values(), key=lambda r: -r["score"])[: limit * 2]
+    names = written_by_names or {}
+    for r in ranked:
+        r["agent"] = names.get(r.get("written_by")) or ""
+    return ranked
+
+
+async def rank_candidates(
+    reranker,
+    query: str,
+    candidates: List[Dict[str, Any]],
+    recency_weight: float = 0.0,
+    recency_factor: Optional[Callable[[Dict[str, Any]], float]] = None,
+) -> tuple:
+    """Score every candidate (facts and episodes) with one cross-encoder pass.
+
+    Returns the ranked candidates and whether the cross-encoder was used: without
+    it the scores are RRF ranks and must not be compared with a score threshold.
+    """
+    if not candidates:
+        return [], False
+    scores: List[float]
+    used_reranker = reranker is not None
+    if reranker is not None:
+        from app.core.config import settings
+
+        try:
+            ranked = await asyncio.wait_for(
+                reranker.rank(query, [c["text"] for c in candidates]),
+                timeout=settings.RERANKER_TIMEOUT,
+            )
+            by_text = {text: score for text, score in ranked}
+            scores = [by_text.get(c["text"], 0.0) for c in candidates]
+        except Exception as e:
+            logger.warning(f"Fusion rerank failed ({type(e).__name__}), using RRF")
+            reranker = None
+            used_reranker = False
+    if reranker is None:
+        # Reciprocal rank fusion over the incoming order (already relevance ordered)
+        scores = [1.0 / (60 + i + 1) for i in range(len(candidates))]
+
+    for i, c in enumerate(candidates):
+        score = float(scores[i])
+        if recency_weight > 0 and recency_factor is not None:
+            score = (1 - recency_weight) * score + recency_weight * recency_factor(c)
+        c["score"] = score
+    return sorted(candidates, key=lambda c: -c["score"]), used_reranker
+
+
 async def gather(*coros):
     return await asyncio.gather(*coros, return_exceptions=True)
 
