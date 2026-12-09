@@ -36,6 +36,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))  # /app when run inside the container
 DEFAULT_GOLD = os.path.join(HERE, "eval_gold.jsonl")
 
 
