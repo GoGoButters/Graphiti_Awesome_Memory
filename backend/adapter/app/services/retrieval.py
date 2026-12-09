@@ -21,17 +21,31 @@ INDEX_NAME = "episode_search_text"
 
 _LUCENE_SPECIALS = re.compile(r'([+\-!(){}\[\]^"~*?:\\/])')
 _DIGIT_GAP = re.compile(r"(?<=\d)[ \u00a0](?=\d)")
+_CYRILLIC_WORD = re.compile(r"[а-я]+")
+
+
+def _stem_cyrillic(match: "re.Match[str]") -> str:
+    """Index each Russian word together with its 4-letter stem.
+
+    Neo4j's fulltext analyzers have no Russian morphology, so without this
+    "релея" never matches "релей" and "тестового" never matches "тестовый".
+    The 4-letter prefix is crude on purpose: it collides rarely enough and the
+    cross-encoder settles the order.
+    """
+    word = match.group(0)
+    return word if len(word) < 5 else f"{word} {word[:4]}"
 
 
 def normalize_for_search(text: str) -> str:
-    """Lowercase; join digit groups so "4 800 €" and "4800" are the same token.
+    """Lowercase; join digit groups and fold Cyrillic word forms.
 
-    Also folds ё/е and the various dashes, matching what the eval harness does.
+    "4 800 €" and "4800" become the same token; "тестового"/"тестовый" share
+    the stem "тест". Identifiers (IPs, versions, snake_case) are left intact.
     """
     text = (text or "").lower()
     for a, b in (("\u00a0", " "), ("ё", "е"), ("\u2011", "-"), ("\u2013", "-"), ("\u2014", "-")):
         text = text.replace(a, b)
-    return _DIGIT_GAP.sub("", text)
+    return _CYRILLIC_WORD.sub(_stem_cyrillic, _DIGIT_GAP.sub("", text))
 
 
 def _query_terms(query: str) -> List[str]:
@@ -215,3 +229,48 @@ async def rank_candidates(
 
 async def gather(*coros):
     return await asyncio.gather(*coros, return_exceptions=True)
+
+
+_GATE_PROMPT = """You check whether a memory base can answer a question.
+
+Question: {query}
+
+Records from the memory base:
+{context}
+
+Answer YES only if these records contain the answer to the question, even partially.
+Answer NO if they merely share the topic, mention the same project or are otherwise unrelated.
+Answer with one word: YES or NO."""
+
+
+async def answer_gate(llm_client, query: str, texts: List[str], timeout: float = 12.0) -> Optional[bool]:
+    """Ask the fast model whether the records actually answer the query.
+
+    Returns None when the check is unavailable, so callers can fall back to
+    plain score thresholds instead of dropping the answer.
+    """
+    if llm_client is None or not texts:
+        return None
+    context = "\n".join(f"- {t[:500]}" for t in texts[:5])
+    try:
+        from graphiti_core.prompts.models import Message
+
+        response = await asyncio.wait_for(
+            llm_client.generate_response(
+                messages=[Message(role="user", content=_GATE_PROMPT.format(query=query, context=context))],
+                max_tokens=8,
+            ),
+            timeout=timeout,
+        )
+    except Exception as e:
+        logger.warning(f"Answer gate failed: {type(e).__name__}: {e}")
+        return None
+    if isinstance(response, dict):
+        response = response.get("answer") or response.get("content") or str(response)
+    answer = str(response).strip().upper()
+    if answer.startswith("YES"):
+        return True
+    if answer.startswith("NO"):
+        return False
+    logger.info(f"Answer gate gave an unexpected reply: {answer[:60]!r}")
+    return None

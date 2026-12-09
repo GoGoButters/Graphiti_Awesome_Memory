@@ -287,6 +287,22 @@ async def search(
 
     facts = facts[:limit]
     episodes = episodes[: settings.SEARCH_EPISODES_MAX_SHOWN]
+
+    # A cross-encoder score alone cannot tell "shares the topic" from "answers the
+    # question" (a password question scores 0.4 on Remnawave facts). Below the
+    # confident band, ask the fast model before claiming the memory has an answer.
+    if settings.SEARCH_ANSWER_GATE and not history and not no_data and (facts or episodes):
+        top = max([f["score"] for f in facts[:3]] + [e["score"] for e in episodes[:2]] or [0.0])
+        if top < settings.SEARCH_GATE_BELOW_SCORE:
+            judged = await retrieval.answer_gate(
+                graphiti_client.fast_llm,
+                query,
+                [f["fact"] for f in facts[:5]] + [e["text"] for e in episodes[:3]],
+            )
+            if judged is False:
+                no_data = True
+                facts, episodes = [], []
+
     if facts and episodes and episodes[0]["score"] <= facts[0]["score"]:
         # Keep the response compact: fewer raw records when facts already answer
         episodes = episodes[: max(1, settings.SEARCH_EPISODES_MAX_SHOWN // 2)]

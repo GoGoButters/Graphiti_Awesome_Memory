@@ -16,6 +16,7 @@ structured outputs in its prompt library. As of graphiti-core 0.29.x,
 this is not supported upstream.
 """
 
+import asyncio
 import logging
 import uuid
 from typing import List, Dict, Any, Optional
@@ -409,13 +410,31 @@ class RemoteRerankerClient(CrossEncoderClient):
         self.api_key = api_key
         self.model = model
         self.client = httpx.AsyncClient(timeout=30.0)
+        # The reranker answers 429 when several searches rerank at once
+        self._semaphore = asyncio.Semaphore(2)
         logger.info(
             f"RemoteRerankerClient initialized with endpoint: {self.rerank_url}"
         )
 
     async def rank(self, query: str, passages: list[str]) -> list[tuple[str, float]]:
+        """Rank passages, retrying transient failures (the local reranker rate-limits)."""
         if not passages:
             return []
+        attempts = max(1, settings.RERANKER_MAX_RETRIES + 1)
+        for attempt in range(attempts):
+            try:
+                async with self._semaphore:
+                    return await self._rank_once(query, passages)
+            except httpx.HTTPStatusError as e:
+                status = e.response.status_code
+                if status not in (429, 500, 502, 503, 504) or attempt == attempts - 1:
+                    raise
+                delay = 0.4 * (2 ** attempt)
+                logger.warning(f"Reranker {status}, retry in {delay:.1f}s ({attempt + 1}/{attempts})")
+                await asyncio.sleep(delay)
+        return []
+
+    async def _rank_once(self, query: str, passages: list[str]) -> list[tuple[str, float]]:
 
         # Configuration for avoiding 400 Bad Request due to context length
         MAX_DOC_LENGTH = 500  # Max characters per document
@@ -533,6 +552,8 @@ class GraphitiWrapper:
         self._center_cache: Dict[str, Any] = {}  # user_id -> (center uuid, ts)
         self._community_jobs: Dict[str, Dict[str, Any]] = {}
         self._episode_semaphore = None
+        # Fast model client for cheap judgements (recall answer gate)
+        self.fast_llm = None
         try:
             import os
 
@@ -1753,6 +1774,7 @@ class GraphitiWrapper:
             graph_driver=self._driver,
         )
         self.communities = CommunityService(self._driver, community_llm_client, embedder)
+        self.fast_llm = community_llm_client
         self._episode_semaphore = None  # picks up EPISODE_CONCURRENCY changes
         self.configured = self.models_configured()
         logger.info(

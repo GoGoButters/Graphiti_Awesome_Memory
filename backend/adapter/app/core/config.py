@@ -67,6 +67,10 @@ class Settings(BaseSettings):
     SEARCH_EPISODES_ENABLED: bool = True
     SEARCH_EPISODES_LIMIT: int = 12  # candidates fetched before fusion
     SEARCH_EPISODES_MAX_SHOWN: int = 4  # raw records returned with a query
+    # Abstention: below this cross-encoder score the fast model decides whether the
+    # records answer the question at all; a "no" is reported as no data.
+    SEARCH_ANSWER_GATE: bool = True
+    SEARCH_GATE_BELOW_SCORE: float = 0.55
 
     # Graph (per-user node limit for GET /admin/users/{id}/graph)
     GRAPH_DEFAULT_NODES: int = 300
