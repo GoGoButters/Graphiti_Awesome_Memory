@@ -84,7 +84,19 @@ above everything: they compete on the same score and respect the relevance floor
 The fusion reranker is what makes scores comparable and drives abstention. When the endpoint is
 unavailable (it answers 402 when its account balance is empty), recall degrades twice: first to
 embedding cosine similarity, then to reciprocal-rank fusion, and reports `degraded` in the
-response. Quality numbers in this document were measured with a working cross-encoder.
+response.
+
+Measured on the same 43 questions, 2026-12-09:
+
+| Path | hit@8 | abstention | p50 / p95 |
+|---|---|---|---|
+| Cross-encoder (working balance) | **94.3 %** | **8/8** | 3.2–4.3 s / 6.8–7.3 s |
+| Embedding fallback (Jina balance empty) | 82.9 % | 2/8 | 5.7 s / 18.3 s |
+
+The fallback keeps answers coming but weakens abstention: without a cross-encoder neither cosine
+nor RRF separates "related" from "answers the question". Restoring the reranker account (or
+pointing `RERANKER_BASE_URL`/`RERANKER_MODEL` at another `/rerank` endpoint) brings the first row
+back; no code change is needed.
 
 ## Latency
 
@@ -93,6 +105,15 @@ graph search; the record search itself costs ~0.02 s and the fusion rerank ~0.5 
 embedding model would cut the dominant part. The embedding cache wrapper was tried and reverted:
 graphiti validates the embedder type and rejects a subclass that does not pass through its
 `OpenAIEmbedder` config.
+
+## Topics language
+
+`MEMORY_LANGUAGE` (`auto` by default) is resolved per memory from its records and passed to the
+topic prompts. Measured after the rebuild: 92 % of topic summaries are Russian (was 46 %), none
+carry English meta-titles ("The summary…"). Names come from the community's central entity, so
+product and host names stay Latin. `python -m app.tools.rebuild_communities [--no-llm]` rebuilds
+topics for all memories (with `--backup` first); `--no-llm` builds names and summaries from the
+members themselves, which is what the flaky free model needed.
 
 ## Knobs (UI → Settings → Search)
 
