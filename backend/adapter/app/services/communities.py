@@ -213,7 +213,8 @@ class CommunityService:
         self._language[group_id] = (lang, time.time())
         return lang
 
-    async def _text(self, prompt: str, fallback: str, language: str, max_tokens: int = 1200) -> str:
+    async def _text(self, prompt: str, fallback: str, language: str, max_tokens: int = 1200,
+                    timeout: float = 20.0) -> str:
         """One plain-text completion, retried once when the language is ignored."""
         if self.text_llm is None:
             return fallback
@@ -228,7 +229,7 @@ class CommunityService:
                             max_tokens=max_tokens,
                             temperature=0.2,
                         ),
-                        timeout=45,
+                        timeout=timeout,
                     )
                     text = (response.choices[0].message.content or "").strip()
                 except Exception as e:
@@ -308,7 +309,8 @@ class CommunityService:
 
     @staticmethod
     def _summary_cost(members: int) -> int:
-        return min(members, settings.COMMUNITY_SUMMARY_MAX_MEMBERS)
+        # one summary call + one name call per community
+        return 2
 
     # ------------------------------------------------------------------
     # Graph reads
