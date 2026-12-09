@@ -185,7 +185,7 @@ class CommunityService:
         self._language[group_id] = (lang, time.time())
         return lang
 
-    async def _text(self, prompt: str, fallback: str, language: str, max_tokens: int = 400) -> str:
+    async def _text(self, prompt: str, fallback: str, language: str, max_tokens: int = 1200) -> str:
         """One plain-text completion, retried once when the language is ignored."""
         if self.text_llm is None:
             return fallback
@@ -206,6 +206,7 @@ class CommunityService:
                 except Exception as e:
                     logger.warning(f"Community text generation failed ({type(e).__name__})")
                     text = ""
+                text = (text or "").strip().strip('"').strip("«»")
                 if text and (language != "ru" or _language_share(text) >= 0.5):
                     return text
                 if attempt == 1:
@@ -222,7 +223,9 @@ class CommunityService:
 
     async def _name(self, summary: str, fallback: str, language: str = "ru") -> str:
         prompt = _NAME_PROMPT.format(language=_LANG_NAMES.get(language, language), notes=summary[:2000])
-        name = await self._text(prompt, fallback, language, max_tokens=32)
+        # The free model spends part of the budget on reasoning: a short cap
+        # returns an empty message, so names get a wide one and are trimmed after.
+        name = await self._text(prompt, fallback, language, max_tokens=600)
         name = name.strip().strip('"').strip("«»").rstrip(".")
         bad_start = ("the summary", "this summary", "summary", "описание", "сводка", "тема:")
         if not name or name.lower().startswith(bad_start) or len(name) > 120:
