@@ -194,7 +194,7 @@ async def search(
         # Secrets are never stored (platform policy), so a lookup for one must not
         # return related facts as if they answered the question.
         return {"facts": [], "episodes": [], "topics": [], "no_data": True,
-                "no_direct_answer": False,
+                "no_direct_answer": False, "degraded": False,
                 "memories": [p["name"] for p in ctx.profiles]}
     if memory:
         target = ctx.find(memory)
@@ -213,10 +213,15 @@ async def search(
         episode_task = asyncio.create_task(retrieval.episode_candidates(
             graphiti_client._driver, groups, query, limit=settings.SEARCH_EPISODES_LIMIT
         ))
-    hits = await graphiti_client.search(
-        groups[0], query, limit, include_invalid=True if history else None,
-        communities_out=communities, group_ids=groups,
-    )
+    try:
+        hits = await graphiti_client.search(
+            groups[0], query, limit, include_invalid=True if history else None,
+            communities_out=communities, group_ids=groups,
+        )
+    except Exception:
+        if episode_task is not None:
+            episode_task.cancel()
+        raise
     family_outdated = set()
     if len(groups) > 1 and hits:
         res = await graphiti_client._driver.execute_query(
@@ -243,6 +248,9 @@ async def search(
         })
     if history:
         facts = await _attach_sources(facts, hits)
+        for f in facts:
+            if f.get("source"):
+                f["source"] = redact(f["source"])
     if len(groups) > 1:
         from app.services import family
 

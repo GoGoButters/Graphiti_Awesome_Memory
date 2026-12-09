@@ -118,20 +118,28 @@ def _dedupe_key(text: str) -> str:
     return re.sub(r"[\s.,;:!?]+$", "", normalize_for_search(text))[:400]
 
 
+def _digits_of(text: str) -> str:
+    """Digits and dotted numbers; two facts that differ in a value must both stay."""
+    return " ".join(re.findall(r"\d+(?:\.\d+)*", normalize_for_search(text)))
+
+
 def _dedupe(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Drop facts/episodes that repeat a better-ranked text."""
     kept: List[Dict[str, Any]] = []
     kept_keys: List[str] = []
+    kept_digits: List[str] = []
     for item in items:
         key = _dedupe_key(item["text"])
+        item["_digits"] = _digits_of(item["text"])
         duplicate = False
-        for other in kept_keys:
+        for other_idx, other in enumerate(kept_keys):
+            other_digits = kept_digits[other_idx]
             if key == other:
                 duplicate = True
                 break
             # Only long texts are compared fuzzily: short facts often differ by
             # one meaningful word ("X is Y by date").
-            if len(key) >= 60 and len(other) >= 60:
+            if len(key) >= 60 and len(other) >= 60 and item["_digits"] == other_digits:
                 if key in other or other in key:
                     duplicate = True
                     break
@@ -141,6 +149,7 @@ def _dedupe(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if not duplicate:
             kept.append(item)
             kept_keys.append(key)
+            kept_digits.append(item.pop("_digits", ""))
     return kept
 
 
@@ -154,18 +163,18 @@ _VALUE_TYPES = (
      re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")),
     ("version", re.compile(r"(?i)(верси|version|обнов|upgrade|релиз|release)"),
      re.compile(r"\b\d+\.\d+(?:\.\d+)?\b")),
-    ("price", re.compile(r"(?i)(цен|стои|price|тариф|€|\$|руб)"),
+    ("price", re.compile(r"(?i)(\bцен|\bстои|\bprice\b|\bтариф|€|\$|\bруб)"),
      re.compile(r"\b\d[\d\s]{2,}\s*(€|\$|руб|eur|usd|₽)")),
-    ("date", re.compile(r"(?i)(когда|дата|date|с какого|с какой)"),
+    ("date", re.compile(r"(?i)(\bкогда\b|\bдата\b|\bdate\b|с какого|с какой)"),
      re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\.\d{1,2}\.\d{4}\b")),
 )
 
 
 _VALUE_REGEXES = {
-    "ip": r".*\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}.*",
-    "version": r".*\\d+\\.\\d+.*",
-    "price": r".*\\d[\\d ]{2,}\\s*(€|\\$|руб|EUR|USD).*",
-    "date": r".*(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\.\\d{1,2}\\.\\d{4}).*",
+    "ip": r"(?s).*\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}.*",
+    "version": r"(?s).*\d+\.\d+.*",
+    "price": r"(?s).*\d[\d ]{2,}\s*(€|\$|руб|eur|usd).*",
+    "date": r"(?s).*(\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4}).*",
 }
 
 
@@ -251,7 +260,7 @@ async def episode_candidates(
     # discussion of the subject above the record with the value).
     subject_terms = [t for t in terms if len(t) >= 4][:5]
     key_term = (max(subject_terms, key=len)[:4] if subject_terms else "")
-    for value_type in asked_value_types(query):
+    for value_type in asked_value_types(query) if key_term else []:
         pattern = _VALUE_REGEXES.get(value_type)
         if not pattern:
             continue
