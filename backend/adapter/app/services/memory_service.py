@@ -180,13 +180,18 @@ async def write(ctx: ProfileContext, text: str, memory: Optional[str] = None) ->
     return result
 
 
-_MOVED = re.compile(r"(?i)(перенес\w*|перенос\w*|замен\w*|вместо|вывед\w*|больше не|"
-                    r"теперь|moved|replaced|instead of|decommission\w*)")
-_TOKEN = re.compile(r"(?i)(?:\d{1,3}(?:\.\d{1,3}){3}|[a-zа-я0-9][a-zа-я0-9_.:-]{5,})")
+# Only an explicit move/replacement counts, and only together with a shared
+# identifier: "the relay was moved from A to B" over "the relay was set up on A".
+_MOVED = re.compile(r"(?i)(перенес\w*|перенос\w*|переехал\w*|замен\w*|вывед\w*|"
+                    r"\bmoved\b|\brelocated\b|\breplaced\b|\bdecommissioned\b)")
+_IDENT = re.compile(r"(?i)(\d{1,3}(?:\.\d{1,3}){3}|\b\d+(?:\.\d+)+\b|"
+                    r"\b[a-zа-я0-9][a-zа-я0-9_.:-]*\d[a-zа-я0-9_.:-]*\b|"
+                    r"\b[a-z][a-z0-9_-]{4,}\b)")
 
 
 def _tokens(text: str) -> set:
-    return {t.lower() for t in _TOKEN.findall(text or "")}
+    """Identifiers and long names: IPs, versions, host/token names."""
+    return {t.lower() for t in _IDENT.findall(text or "")}
 
 
 def _day(value) -> str:
@@ -194,24 +199,43 @@ def _day(value) -> str:
 
 
 def _mark_superseded(results: List[Dict[str, Any]]) -> None:
-    """Flag results a better-ranked result in the same answer says were moved/replaced.
+    """Flag a result a better-ranked result says was moved or replaced.
 
     Graphiti invalidates a fact only when the write model recognises a
     contradiction; a record ("relay was set up on A", then "relay moved from A to
-    B") is never invalidated. A higher-ranked line carrying a move verb and a
-    shared identifier is enough to warn the reader instead of presenting both as
-    current. Dates only break ties: a line dated later than the other is never
-    marked by it.
+    B") is never invalidated. A higher-ranked line with an explicit move verb and
+    a shared identifier is enough to warn the reader. Both must carry dates and
+    the better-ranked one must not be older.
     """
     for i, item in enumerate(results):
+        if not _day(item.get("date")) or "probably_outdated" in item:
+            continue
+        item_tokens = _tokens(item.get("text") or "")
         for other in results[:i]:
+            other_day = _day(other.get("date"))
+            if not other_day or other_day < _day(item["date"]):
+                continue
             if not _MOVED.search(other.get("text") or ""):
                 continue
-            if _day(other.get("date")) and _day(item.get("date")) and _day(other["date"]) < _day(item["date"]):
-                continue
-            if _tokens(item.get("text") or "") & _tokens(other.get("text") or ""):
+            if item_tokens & _tokens(other.get("text") or ""):
                 item["probably_outdated"] = True
                 break
+
+
+def _merge_results(*groups: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Merge already-filtered facts/records/topics into one list by score."""
+    merged: List[Dict[str, Any]] = []
+    for group in groups:
+        merged.extend(group)
+    return sorted(merged, key=lambda r: -float(r.get("score") or 0.0))
+
+
+def _merge_results(*groups: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Merge already-filtered facts/records/topics into one list by score."""
+    merged: List[Dict[str, Any]] = []
+    for group in groups:
+        merged.extend(group)
+    return sorted(merged, key=lambda r: -float(r.get("score") or 0.0))
 
 
 def _ranked_results(ranked: List[Dict[str, Any]], no_data: bool) -> List[Dict[str, Any]]:
@@ -352,7 +376,8 @@ async def search(
                     limit=settings.SEARCH_EPISODES_LIMIT,
                 )
                 seen = {e["uuid"] for e in found}
-                found = found + [m for m in more if m["uuid"] not in seen]
+                found = sorted(found + [m for m in more if m["uuid"] not in seen],
+                               key=lambda e: -float(e["score"]))
             except Exception as e:
                 logger.warning(f"Second-hop record search failed: {type(e).__name__}")
         for e in found:
@@ -412,10 +437,6 @@ async def search(
     if candidates:
         ranked, mode = await retrieval.rank_candidates(reranker, query, candidates, embedder=embedder)
         reranked = mode == "cross_encoder"
-        if reranked:
-            for c in ranked:
-                c["score"] = float(c["score"]) + retrieval.value_boost(query, c["text"])
-            ranked.sort(key=lambda c: -c["score"])
         ranked = retrieval.dedupe_ranked(ranked)
     else:
         ranked = []
@@ -447,6 +468,15 @@ async def search(
         episodes = [e for e in episodes if e["score"] >= min_score]
         ranked_topics = [t for t in ranked_topics if t["score"] >= min_score]
         no_data = not facts and not episodes
+    if reranked:
+        # Value-type bonus applies only to what already passed the floor: it may
+        # reorder, never lift an irrelevant entry above the threshold.
+        for item in facts:
+            item["score"] = round(item["score"] + retrieval.value_boost(query, item["fact"]), 4)
+        for item in episodes:
+            item["score"] = round(item["score"] + retrieval.value_boost(query, item["text"]), 4)
+        for item in ranked_topics:
+            item["score"] = round(item["score"] + retrieval.value_boost(query, item["text"]), 4)
 
     facts = facts[:limit]
     episodes = episodes[: settings.SEARCH_EPISODES_MAX_SHOWN]
@@ -480,24 +510,24 @@ async def search(
 
     ranked_topics = ranked_topics[: settings.SEARCH_COMMUNITIES_LIMIT]
     topics = [] if no_data else ranked_topics
-    if reranked:
-        results = _ranked_results(ranked, no_data)
-        _mark_superseded(results)
-    elif no_data:
+    # Build the answer from the lists that already went through the floor, the
+    # limit and the per-kind caps, so the rendered answer cannot exceed them.
+    if no_data:
         results = []
     else:
-        results = (
+        results = _merge_results(
             [{"kind": "fact", "score": f["score"], "text": f["fact"], "memory": f.get("memory"),
               "date": f.get("valid_at") or f.get("created_at"), "stale": bool(f.get("stale"))}
-             for f in facts]
-            + [{"kind": "episode", "score": e["score"], "text": e["text"], "memory": e.get("memory"),
-                "date": e.get("created_at"), "agent": e.get("agent") or ""}
-               for e in episodes]
-            + [{"kind": "topic", "score": t.get("score") or 0.0,
-                "text": f"{t.get('name')}: {t.get('summary') or ''}".strip(": "),
-                "memory": t.get("memory"), "date": None}
-               for t in topics]
+             for f in facts],
+            [{"kind": "episode", "score": e["score"], "text": e["text"], "memory": e.get("memory"),
+              "date": e.get("created_at"), "agent": e.get("agent") or ""}
+             for e in episodes],
+            [{"kind": "topic", "score": t.get("score") or 0.0,
+              "text": f"{t.get('name')}: {t.get('summary') or ''}".strip(": "),
+              "memory": t.get("memory"), "date": None}
+             for t in topics],
         )
+        _mark_superseded(results)
     return {
         "facts": facts,
         "episodes": episodes,

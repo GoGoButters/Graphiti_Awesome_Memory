@@ -256,6 +256,9 @@ class CommunityService:
                         timeout=timeout,
                     )
                     text = (response.choices[0].message.content or "").strip()
+                except asyncio.TimeoutError:
+                    logger.warning("Community text generation timed out")
+                    return fallback
                 except Exception as e:
                     logger.warning(f"Community text generation failed ({type(e).__name__})")
                     text = ""
@@ -286,7 +289,10 @@ class CommunityService:
         return truncate_at_sentence(merged, MAX_SUMMARY_CHARS)
 
     async def _name(self, summary: str, fallback: str, language: str = "ru") -> str:
-        if self.text_llm is None:
+        if self.text_llm is None or self.offline:
+            if self.offline:
+                return fallback
+
             async with self._sem:
                 self._budget.used += 1
                 try:
