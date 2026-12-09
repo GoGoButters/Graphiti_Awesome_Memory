@@ -129,6 +129,14 @@ _CYRILLIC = re.compile(r"[а-яё]", re.I)
 _LATIN = re.compile(r"[a-z]", re.I)
 
 
+def _language_ok(text: str, language: str) -> bool:
+    """Russian text may legitimately keep Latin product names; require Russian prose."""
+    if language != "ru":
+        return True
+    cyr_words = [w for w in re.findall(r"[а-яё]{3,}", (text or "").lower())]
+    return _language_share(text) >= 0.2 or len(cyr_words) >= 2
+
+
 def _language_share(text: str) -> float:
     cyr = len(_CYRILLIC.findall(text))
     lat = len(_LATIN.findall(text))
@@ -207,8 +215,10 @@ class CommunityService:
                     logger.warning(f"Community text generation failed ({type(e).__name__})")
                     text = ""
                 text = (text or "").strip().strip('"').strip("«»")
-                if text and (language != "ru" or _language_share(text) >= 0.5):
+                if text and _language_ok(text, language):
                     return text
+                if text:
+                    logger.info(f"Community text ignored (language): {text[:80]!r}")
                 if attempt == 1:
                     prompt += ("\n\nIMPORTANT: the whole answer must be in "
                                f"{_LANG_NAMES.get(language, language)}, no English words.")
