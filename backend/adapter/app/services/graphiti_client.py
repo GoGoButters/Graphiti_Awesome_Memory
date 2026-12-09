@@ -423,12 +423,14 @@ def with_embedding_cache(embedder, size: int = 512):
 
     if original_batch is not None:
         async def create_batch(input_data_list):
-            missing = [t for t in input_data_list if t not in cache]
+            result = {t: cache[t] for t in input_data_list if t in cache}
+            missing = [t for t in input_data_list if t not in result]
             if missing:
                 vectors = await original_batch(missing)
                 for text, vector in zip(missing, vectors):
                     _remember(text, vector)
-            return [cache[t] for t in input_data_list]
+                    result[text] = vector
+            return [result[t] for t in input_data_list]
 
         embedder.create_batch = create_batch
 
