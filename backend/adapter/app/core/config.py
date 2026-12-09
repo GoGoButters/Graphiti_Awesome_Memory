@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     CUSTOM_EXTRACTION_INSTRUCTIONS: str = ""
 
     # Search quality
-    SEARCH_MIN_SCORE: float = 0.2  # Min cross-encoder score (0.0 = no filtering)
+    SEARCH_MIN_SCORE: float = 0.4  # Min cross-encoder score (0.0 = no filtering)
     USE_RERANKER: bool = True  # Use cross-encoder reranker; false = fallback to RRF
     RERANKER_TIMEOUT: int = 30
     RERANKER_MAX_RETRIES: int = 1

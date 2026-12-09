@@ -26,6 +26,13 @@ _TRIVIAL_MESSAGES = {
 
 _background: set = set()
 
+# Secrets are never stored (see the AGENTS policy), so a lookup for one must not
+# return unrelated facts as if they were the answer.
+_SECRET_QUERY = re.compile(
+    r"(?i)(парол\w*|password|passwd|секрет\w*|private[ _-]?key|api[ _-]?key|"
+    r"приватн\w+ ключ|root.{0,20}(парол|password))"
+)
+
 
 class MemoryError_(ValueError):
     pass
@@ -281,6 +288,9 @@ async def search(
     ]
 
     no_data = False
+    if _SECRET_QUERY.search(query):
+        return {"facts": [], "episodes": [], "topics": [], "no_data": True,
+                "memories": [p["name"] for p in ctx.profiles if p["group_id"] in groups]}
     min_score = settings.SEARCH_MIN_SCORE if reranked else 0.0
     if min_score > 0:
         facts = [f for f in facts if f["score"] >= min_score]
