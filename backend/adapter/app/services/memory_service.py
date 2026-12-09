@@ -379,13 +379,16 @@ async def search(
         {"name": c.get("name"), "summary": c.get("summary"), "memory": ctx.name_of(c.get("group_id"))}
         for c in communities
     ]
+    # Rerank cost grows with the batch: send the best candidates only, the cut is
+    # generous relative to what the answer shows.
     candidates = [
-        {"kind": "fact", "text": f["fact"], "payload": f} for f in facts
+        {"kind": "fact", "text": f["fact"], "payload": f} for f in facts[: max(limit, 8)]
     ] + [
-        {"kind": "episode", "text": e["text"], "payload": e} for e in episodes
+        {"kind": "episode", "text": e["text"], "payload": e}
+        for e in episodes[: settings.SEARCH_EPISODES_LIMIT]
     ] + [
         {"kind": "topic", "text": f"{t['name']}. {t['summary'] or ''}", "payload": t}
-        for t in topic_payloads
+        for t in topic_payloads[:6]
         if (t.get("name") or t.get("summary"))
     ]
     # The fusion pass always reranks: one cross-encoder call over facts and
