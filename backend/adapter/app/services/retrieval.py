@@ -315,12 +315,30 @@ async def episode_candidates(
     return ranked
 
 
+async def _embedding_scores(embedder, query: str, texts: List[str]) -> List[float]:
+    """Cosine similarity fallback when the cross-encoder is unavailable."""
+    import math
+
+    vectors = await asyncio.wait_for(
+        embedder.create_batch([query] + [t[:1500] for t in texts]), timeout=30
+    )
+    q = vectors[0]
+
+    def cosine(a, b) -> float:
+        num = sum(x * y for x, y in zip(a, b))
+        den = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+        return num / den if den else 0.0
+
+    return [cosine(q, v) for v in vectors[1:]]
+
+
 async def rank_candidates(
     reranker,
     query: str,
     candidates: List[Dict[str, Any]],
     recency_weight: float = 0.0,
     recency_factor: Optional[Callable[[Dict[str, Any]], float]] = None,
+    embedder=None,
 ) -> tuple:
     """Score every candidate (facts and episodes) with one cross-encoder pass.
 
@@ -328,9 +346,10 @@ async def rank_candidates(
     it the scores are RRF ranks and must not be compared with a score threshold.
     """
     if not candidates:
-        return [], False
+        return [], "rrf"
     scores: List[float]
     used_reranker = reranker is not None
+    mode = "cross_encoder"
     if reranker is not None:
         from app.core.config import settings
 
@@ -342,12 +361,20 @@ async def rank_candidates(
             by_text = {text: score for text, score in ranked}
             scores = [by_text.get(c["text"], 0.0) for c in candidates]
         except Exception as e:
-            logger.warning(f"Fusion rerank failed ({type(e).__name__}), using RRF")
+            logger.warning(f"Fusion rerank failed ({type(e).__name__})")
             reranker = None
             used_reranker = False
-    if reranker is None:
+    if reranker is None and embedder is not None:
+        try:
+            scores = await _embedding_scores(embedder, query, [c["text"] for c in candidates])
+            mode = "embedding"
+        except Exception as e:
+            logger.warning(f"Embedding fallback failed ({type(e).__name__}), using RRF")
+            embedder = None
+    if reranker is None and embedder is None:
         # Reciprocal rank fusion over the incoming order (already relevance ordered)
         scores = [1.0 / (60 + i + 1) for i in range(len(candidates))]
+        mode = "rrf"
 
     for i, c in enumerate(candidates):
         score = float(scores[i])

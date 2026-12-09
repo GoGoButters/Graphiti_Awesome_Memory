@@ -87,8 +87,8 @@ def test_rank_candidates_falls_back_to_rrf_without_reranker():
             raise RuntimeError("429")
 
     candidates = [{"kind": "fact", "text": "a"}, {"kind": "episode", "text": "b"}]
-    ranked, reranked = asyncio.run(retrieval.rank_candidates(Boom(), "q", candidates))
-    assert reranked is False
+    ranked, mode = asyncio.run(retrieval.rank_candidates(Boom(), "q", candidates))
+    assert mode == "rrf"
     assert ranked[0]["score"] > ranked[1]["score"]
 
 
@@ -98,8 +98,8 @@ def test_rank_candidates_uses_cross_encoder_scores():
             return [("b", 0.9), ("a", 0.1)]
 
     candidates = [{"kind": "fact", "text": "a"}, {"kind": "episode", "text": "b"}]
-    ranked, reranked = asyncio.run(retrieval.rank_candidates(Fake(), "q", candidates))
-    assert reranked is True
+    ranked, mode = asyncio.run(retrieval.rank_candidates(Fake(), "q", candidates))
+    assert mode == "cross_encoder"
     assert ranked[0]["text"] == "b"
 
 
@@ -151,3 +151,20 @@ def test_value_types_are_detected():
     assert retrieval.asked_value_types("кто партнёр по Smart Tester") == []
     # "update" must not be read as a date question
     assert "date" not in retrieval.asked_value_types("n8n update 4 декабря")
+
+
+def test_rank_candidates_falls_back_to_embeddings():
+    class Boom:
+        async def rank(self, query, passages):
+            raise RuntimeError("402")
+
+    class Embedder:
+        async def create_batch(self, texts):
+            return [[1.0, 0.0], [0.0, 1.0], [1.0, 0.0]]
+
+    candidates = [{"kind": "fact", "text": "a"}, {"kind": "episode", "text": "b"}]
+    ranked, mode = asyncio.run(
+        retrieval.rank_candidates(Boom(), "q", candidates, embedder=Embedder())
+    )
+    assert mode == "embedding"
+    assert ranked[0]["text"] == "a"

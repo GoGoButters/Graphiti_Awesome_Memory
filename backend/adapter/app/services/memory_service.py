@@ -395,13 +395,20 @@ async def search(
     # episodes is what makes their scores comparable (graphiti's own edge rerank
     # is optional, see USE_RERANKER).
     reranker = None
+    embedder = None
     try:
         reranker = graphiti_client.client.cross_encoder
     except Exception:
         reranker = None
+    try:
+        embedder = graphiti_client.client.embedder
+    except Exception:
+        embedder = None
     reranked = False
+    mode = "rrf"
     if candidates:
-        ranked, reranked = await retrieval.rank_candidates(reranker, query, candidates)
+        ranked, mode = await retrieval.rank_candidates(reranker, query, candidates, embedder=embedder)
+        reranked = mode == "cross_encoder"
         if reranked:
             for c in ranked:
                 c["score"] = float(c["score"]) + retrieval.value_boost(query, c["text"])
@@ -424,7 +431,7 @@ async def search(
 
     no_data = False
     no_direct_answer = False
-    if not reranked and (facts or episodes):
+    if not reranked and mode == "rrf" and (facts or episodes):
         # Without the cross-encoder the order is reciprocal-rank fusion: keep only
         # entries that actually share a term with the question.
         facts = [f for f in facts if retrieval.shares_term(query, f["fact"])]
