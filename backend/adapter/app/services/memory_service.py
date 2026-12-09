@@ -468,6 +468,13 @@ async def search(
         episodes = [e for e in episodes if e["score"] >= min_score]
         ranked_topics = [t for t in ranked_topics if t["score"] >= min_score]
         no_data = not facts and not episodes
+    if mode == "embedding" and settings.SEARCH_EMBEDDING_MIN_SCORE > 0:
+        floor = settings.SEARCH_EMBEDDING_MIN_SCORE
+        facts = [f for f in facts if f["score"] >= floor]
+        episodes = [e for e in episodes if e["score"] >= floor]
+        ranked_topics = [t for t in ranked_topics if t["score"] >= floor]
+        if not facts and not episodes:
+            no_data = True
     if reranked:
         # Value-type bonus applies only to what already passed the floor: it may
         # reorder, never lift an irrelevant entry above the threshold.
