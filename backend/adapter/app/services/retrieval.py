@@ -161,6 +161,19 @@ _VALUE_TYPES = (
 )
 
 
+_VALUE_REGEXES = {
+    "ip": r".*\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}.*",
+    "version": r".*\\d+\\.\\d+.*",
+    "price": r".*\\d[\\d ]{2,}\\s*(€|\\$|руб|EUR|USD).*",
+    "date": r".*(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\.\\d{1,2}\\.\\d{4}).*",
+}
+
+
+def asked_value_types(query: str) -> List[str]:
+    """Value kinds the question explicitly asks for ("какой IP", "какая версия")."""
+    return [name for name, asks, _has in _VALUE_TYPES if asks.search(query or "")]
+
+
 def value_boost(query: str, text: str) -> float:
     """Reward a candidate that contains the kind of value the query asks for.
 
@@ -232,6 +245,26 @@ async def episode_candidates(
         )
         for ident in _identifiers(terms)
     ])
+
+    # When the question asks for an IP, a version, a price or a date, make sure
+    # records that actually carry such a value are in the pool (BM25 may rank a
+    # discussion of the subject above the record with the value).
+    subject_terms = [t for t in terms if len(t) >= 4][:5]
+    for value_type in asked_value_types(query):
+        pattern = _VALUE_REGEXES.get(value_type)
+        if not pattern:
+            continue
+        await _collect(
+            """
+            MATCH (e:Episodic)
+            WHERE e.group_id IN $groups AND e.search_text =~ $re
+              AND any(t IN $terms WHERE e.search_text CONTAINS t)
+            RETURN e.uuid AS uuid, e.group_id AS g, e.content AS content,
+                   e.created_at AS t, e.written_by AS by, 1.0 AS s
+            ORDER BY e.created_at DESC LIMIT $n
+            """,
+            re=pattern, terms=subject_terms, n=limit, pass_name="value",
+        )
 
     if not results:
         # No normalized index yet (fresh instance): fall back to the raw index
