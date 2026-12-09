@@ -214,7 +214,7 @@ class CommunityService:
         return lang
 
     async def _text(self, prompt: str, fallback: str, language: str, max_tokens: int = 1200,
-                    timeout: float = 20.0) -> str:
+                    timeout: float = 8.0) -> str:
         """One plain-text completion, retried once when the language is ignored."""
         if self.text_llm is None:
             return fallback
