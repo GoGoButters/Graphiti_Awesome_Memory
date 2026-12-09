@@ -198,6 +198,15 @@ async def search(
     else:
         groups = ctx.groups
     communities: List[Dict[str, Any]] = []
+    from app.services import retrieval
+
+    # Raw episode text runs alongside the graph search: it is cheap (index lookups)
+    # and covers the exact values graph extraction does not lift into facts.
+    episode_task = None
+    if settings.SEARCH_EPISODES_ENABLED and not history and query.strip():
+        episode_task = asyncio.create_task(retrieval.episode_candidates(
+            graphiti_client._driver, groups, query, limit=settings.SEARCH_EPISODES_LIMIT
+        ))
     hits = await graphiti_client.search(
         groups[0], query, limit, include_invalid=True if history else None,
         communities_out=communities, group_ids=groups,
@@ -237,13 +246,9 @@ async def search(
     # Raw episode text: exact values (IPs, versions, prices, identifiers) that
     # graph extraction did not lift into a fact are still findable there.
     episodes: List[Dict[str, Any]] = []
-    if settings.SEARCH_EPISODES_ENABLED and not history and query.strip():
-        from app.services import retrieval
-
+    if episode_task is not None:
         try:
-            found = await retrieval.episode_candidates(
-                graphiti_client._driver, groups, query, limit=settings.SEARCH_EPISODES_LIMIT
-            )
+            found = await episode_task
         except Exception as e:
             logger.warning(f"Episode search failed: {type(e).__name__}: {e}")
             found = []
@@ -259,8 +264,6 @@ async def search(
 
     # One cross-encoder pass over facts and episodes makes their scores comparable
     # and gives the abstention threshold a single scale to work with.
-    from app.services import retrieval
-
     candidates = [
         {"kind": "fact", "text": f["fact"], "payload": f} for f in facts
     ] + [
