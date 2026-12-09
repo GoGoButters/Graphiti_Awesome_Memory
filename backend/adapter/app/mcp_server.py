@@ -82,8 +82,12 @@ def _date(value: Optional[str]) -> str:
 @mcp.tool(name="memory_recall", annotations=_RO)
 async def memory_recall(query: str, limit: int = 8, history: bool = False, memory: str = "",
                         ctx: Context = None) -> str:
-    """Search long-term memory: matching topics and facts.
+    """Search long-term memory: one ranked list of facts, raw records and topics.
 
+    Each line carries its kind, date and memory. A fact is a stated fact of the
+    graph, a record is the original text it came from (exact values live there),
+    a topic is a cluster summary. Lines marked "probably outdated" were replaced
+    by a newer record in the same answer.
     history=true also returns outdated facts with the period they were valid and
     their source ("how was it before", "what did we try", "why did it stop working").
     memory: search only one memory (by name).
@@ -96,17 +100,37 @@ async def memory_recall(query: str, limit: int = 8, history: bool = False, memor
     many = len(r["memories"]) > 1
     lines = []
     if r.get("no_data"):
-        lines.append(f"Nothing in memory answers '{query}': no fact or record is relevant enough. "
-                     "Say that the memory has no data instead of guessing.")
+        return (f"Nothing in memory answers '{query}': no fact or record is relevant enough. "
+                "Say that the memory has no data instead of guessing.")
+    if r.get("degraded"):
+        lines.append("(ranking degraded: the reranker is unavailable, order is lexical only)")
+    if r.get("no_direct_answer"):
+        lines.append("No record states the answer directly; these are the closest related records.")
+    results = r.get("results") or []
+    if results:
+        lines.append("## Results")
+        for i, item in enumerate(results, 1):
+            where = f" · {item['memory']}" if many and item.get("memory") else ""
+            kind = {"fact": "fact", "episode": "record", "topic": "topic"}.get(item["kind"], item["kind"])
+            if kind == "fact" and item.get("stale"):
+                kind = "fact, outdated"
+            if kind == "fact" and item.get("probably_outdated"):
+                kind = "fact, probably outdated"
+            date = f" · {_date(item.get('date'))}" if item.get("date") else ""
+            text = (item.get("text") or "").replace("\n", " ")
+            text = text[:500] if kind.startswith("topic") else text[:600]
+            if item.get("probably_outdated") and kind == "record":
+                kind = "record, probably outdated"
+            lines.append(f"{i}. [{kind}{date}{where}] {text}")
+        return "\n".join(lines)
+
+    # Fallback for clients of the old shape (no ranked list)
     if r["topics"]:
         lines.append("## Topics")
         for t in r["topics"]:
             where = f" [{t['memory']}]" if many else ""
             summary = (t["summary"] or "").replace("\n", " ")[:300]
             lines.append(f"- **{t['name']}**{where}: {summary}")
-    if r.get("no_direct_answer"):
-        lines.append("## No direct answer")
-        lines.append("No record states the answer directly; these related records are all this memory has.")
     if r["facts"]:
         lines.append("## Facts")
         for f in r["facts"]:

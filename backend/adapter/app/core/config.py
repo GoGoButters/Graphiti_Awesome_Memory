@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     # Search quality
     SEARCH_MIN_SCORE: float = 0.2  # Min cross-encoder score (0.0 = no filtering)
     USE_RERANKER: bool = True  # Use cross-encoder reranker; false = fallback to RRF
-    RERANKER_TIMEOUT: int = 30
+    RERANKER_TIMEOUT: int = 4  # seconds; the fusion falls back to RRF on timeout
     RERANKER_MAX_RETRIES: int = 1
     # Raw episode text in recall: exact values that extraction left in the record
     SEARCH_EPISODES_ENABLED: bool = True

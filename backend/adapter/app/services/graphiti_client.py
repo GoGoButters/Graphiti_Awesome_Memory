@@ -393,6 +393,48 @@ def _patched_json_loads(s, *args, **kwargs):
 json.loads = _patched_json_loads
 
 
+def with_embedding_cache(embedder, size: int = 512):
+    """Wrap an embedder instance with a small LRU cache.
+
+    A remote embedding call costs ~1.4 s and dominates recall latency; agents ask
+    the same question repeatedly, so identical texts are answered from memory.
+    The instance is patched rather than subclassed: graphiti validates the type.
+    """
+    original_create = embedder.create
+    original_batch = getattr(embedder, "create_batch", None)
+    cache: "OrderedDict[str, list]" = OrderedDict()
+
+    def _remember(text: str, vector) -> None:
+        cache[text] = vector
+        if len(cache) > size:
+            cache.popitem(last=False)
+
+    async def create(input_data):
+        if not isinstance(input_data, str):
+            return await original_create(input_data)
+        if input_data in cache:
+            cache.move_to_end(input_data)
+            return cache[input_data]
+        vector = await original_create(input_data)
+        _remember(input_data, vector)
+        return vector
+
+    embedder.create = create
+
+    if original_batch is not None:
+        async def create_batch(input_data_list):
+            missing = [t for t in input_data_list if t not in cache]
+            if missing:
+                vectors = await original_batch(missing)
+                for text, vector in zip(missing, vectors):
+                    _remember(text, vector)
+            return [cache[t] for t in input_data_list]
+
+        embedder.create_batch = create_batch
+
+    return embedder
+
+
 class RemoteRerankerClient(CrossEncoderClient):
     """
     Custom CrossEncoder client for remote reranker servers (e.g. llama.cpp, Jina).
@@ -1777,6 +1819,7 @@ class GraphitiWrapper:
                 base_url=url(settings.EMBEDDING_BASE_URL),
             ),
         )
+        embedder = with_embedding_cache(embedder)
         reranker = RemoteRerankerClient(
             base_url=url(settings.RERANKER_BASE_URL),
             api_key=key(settings.RERANKER_API_KEY),

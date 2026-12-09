@@ -363,7 +363,7 @@ reply exactly NO_DATA. Do not use outside knowledge. Plain text, no JSON."""
 
 
 async def answer_gate(client, model: str, query: str, texts: List[str],
-                     timeout: float = 8.0) -> Optional[bool]:
+                     timeout: float = 3.0) -> Optional[bool]:
     """Ask a model to answer the query from the records, or say NO_DATA.
 
     Uses the raw OpenAI-compatible client: graphiti's LLMClient always parses a

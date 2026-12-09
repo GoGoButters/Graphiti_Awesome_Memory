@@ -180,6 +180,59 @@ async def write(ctx: ProfileContext, text: str, memory: Optional[str] = None) ->
     return result
 
 
+_MOVED = re.compile(r"(?i)(перенес\w*|перенос\w*|замен\w*|вместо|вывед\w*|больше не|"
+                    r"теперь|moved|replaced|instead of|decommission\w*)")
+_TOKEN = re.compile(r"(?i)(?:\d{1,3}(?:\.\d{1,3}){3}|[a-zа-я0-9][a-zа-я0-9_.:-]{5,})")
+
+
+def _tokens(text: str) -> set:
+    return {t.lower() for t in _TOKEN.findall(text or "")}
+
+
+def _mark_superseded(results: List[Dict[str, Any]]) -> None:
+    """Flag results a newer result in the same answer says were moved or replaced.
+
+    Graphiti invalidates a fact only when the write model recognises a
+    contradiction; a record ("relay was set up on A", then "relay moved from A to
+    B") is never invalidated. Sharing an identifier plus a move verb is enough to
+    warn the reader instead of presenting both as current.
+    """
+    dated = [r for r in results if r.get("date")]
+    for item in dated:
+        for other in dated:
+            if other is item or not other.get("date"):
+                continue
+            if str(other["date"]) <= str(item["date"]):
+                continue
+            if not _MOVED.search(other.get("text") or ""):
+                continue
+            if _tokens(item.get("text") or "") & _tokens(other.get("text") or ""):
+                item["probably_outdated"] = True
+                break
+
+
+def _ranked_results(ranked: List[Dict[str, Any]], no_data: bool) -> List[Dict[str, Any]]:
+    """One ordered list for rendering: facts, records and topics by score."""
+    if no_data:
+        return []
+    out = []
+    for c in ranked:
+        payload = c["payload"]
+        item = {"kind": c["kind"], "score": round(float(c["score"]), 4)}
+        if c["kind"] == "fact":
+            item.update(text=payload["fact"], memory=payload.get("memory"),
+                        date=payload.get("valid_at") or payload.get("created_at"),
+                        stale=bool(payload.get("stale")))
+        elif c["kind"] == "episode":
+            item.update(text=payload["text"], memory=payload.get("memory"),
+                        date=payload.get("created_at"), agent=payload.get("agent") or "")
+        else:
+            item.update(text=f"{payload.get('name')}: {payload.get('summary') or ''}".strip(": "),
+                        memory=payload.get("memory"), date=None)
+        out.append(item)
+    return out
+
+
 # ----------------------------------------------------------------- search
 
 async def search(
@@ -259,6 +312,26 @@ async def search(
         except Exception as e:
             logger.warning(f"Family search expansion failed: {e}")
 
+    # Second hop: the question may name a stand while the record names the container
+    # ("test stand -> openclaw-test -> 192.168.1.164"). Search again with the entity
+    # names of the best facts so the record that carries the value is in the pool.
+    second_hop_entities: List[str] = []
+    if not history and hits:
+        try:
+            uuids = []
+            for h in hits[:3]:
+                md = h.metadata or {}
+                for key in ("source_node_uuid", "target_node_uuid"):
+                    if md.get(key):
+                        uuids.append(md[key])
+            if uuids:
+                res = await graphiti_client._driver.execute_query(
+                    "MATCH (n:Entity) WHERE n.uuid IN $u RETURN n.name AS name LIMIT 8", u=uuids
+                )
+                second_hop_entities = [r["name"] for r in res.records if r["name"]]
+        except Exception as e:
+            logger.warning(f"Second-hop entity lookup failed: {type(e).__name__}")
+
     # Raw episode text: exact values (IPs, versions, prices, identifiers) that
     # graph extraction did not lift into a fact are still findable there.
     episodes: List[Dict[str, Any]] = []
@@ -268,6 +341,17 @@ async def search(
         except Exception as e:
             logger.warning(f"Episode search failed: {type(e).__name__}: {e}")
             found = []
+        if second_hop_entities:
+            try:
+                more = await retrieval.episode_candidates(
+                    graphiti_client._driver, groups,
+                    " ".join(second_hop_entities[:6]),
+                    limit=settings.SEARCH_EPISODES_LIMIT,
+                )
+                seen = {e["uuid"] for e in found}
+                found = found + [m for m in more if m["uuid"] not in seen]
+            except Exception as e:
+                logger.warning(f"Second-hop record search failed: {type(e).__name__}")
         for e in found:
             episodes.append({
                 "text": e["text"],
@@ -289,12 +373,20 @@ async def search(
                 "no_data": False, "no_direct_answer": False, "degraded": False,
                 "memories": [p["name"] for p in ctx.profiles if p["group_id"] in groups]}
 
-    # One cross-encoder pass over facts and episodes makes their scores comparable
-    # and gives the abstention threshold a single scale to work with.
+    # One cross-encoder pass over facts, records and topics makes their scores
+    # comparable, so the answer is one ranked list and one threshold works for all.
+    topic_payloads = [
+        {"name": c.get("name"), "summary": c.get("summary"), "memory": ctx.name_of(c.get("group_id"))}
+        for c in communities
+    ]
     candidates = [
         {"kind": "fact", "text": f["fact"], "payload": f} for f in facts
     ] + [
         {"kind": "episode", "text": e["text"], "payload": e} for e in episodes
+    ] + [
+        {"kind": "topic", "text": f"{t['name']}. {t['summary'] or ''}", "payload": t}
+        for t in topic_payloads
+        if (t.get("name") or t.get("summary"))
     ]
     # The fusion pass always reranks: one cross-encoder call over facts and
     # episodes is what makes their scores comparable (graphiti's own edge rerank
@@ -322,6 +414,10 @@ async def search(
         dict(c["payload"], score=round(float(c["score"]), 4))
         for c in ranked if c["kind"] == "episode"
     ]
+    ranked_topics = [
+        dict(c["payload"], score=round(float(c["score"]), 4))
+        for c in ranked if c["kind"] == "topic"
+    ]
 
     no_data = False
     no_direct_answer = False
@@ -329,6 +425,7 @@ async def search(
     if min_score > 0:
         facts = [f for f in facts if f["score"] >= min_score]
         episodes = [e for e in episodes if e["score"] >= min_score]
+        ranked_topics = [t for t in ranked_topics if t["score"] >= min_score]
         no_data = not facts and not episodes
 
     facts = facts[:limit]
@@ -354,13 +451,30 @@ async def search(
         # Keep the response compact: fewer raw records when facts already answer
         episodes = episodes[: max(1, settings.SEARCH_EPISODES_MAX_SHOWN // 2)]
 
-    topics = [
-        {"name": c.get("name"), "summary": c.get("summary"), "memory": ctx.name_of(c.get("group_id"))}
-        for c in communities
-    ]
+    ranked_topics = ranked_topics[: settings.SEARCH_COMMUNITIES_LIMIT]
+    topics = [] if no_data else ranked_topics
+    if reranked:
+        results = _ranked_results(ranked, no_data)
+        _mark_superseded(results)
+    elif no_data:
+        results = []
+    else:
+        results = (
+            [{"kind": "fact", "score": f["score"], "text": f["fact"], "memory": f.get("memory"),
+              "date": f.get("valid_at") or f.get("created_at"), "stale": bool(f.get("stale"))}
+             for f in facts]
+            + [{"kind": "episode", "score": e["score"], "text": e["text"], "memory": e.get("memory"),
+                "date": e.get("created_at"), "agent": e.get("agent") or ""}
+               for e in episodes]
+            + [{"kind": "topic", "score": t.get("score") or 0.0,
+                "text": f"{t.get('name')}: {t.get('summary') or ''}".strip(": "),
+                "memory": t.get("memory"), "date": None}
+               for t in topics]
+        )
     return {
         "facts": facts,
         "episodes": episodes,
+        "results": results,
         "topics": topics,
         "no_data": no_data,
         "no_direct_answer": no_direct_answer,
