@@ -36,7 +36,13 @@ reasoning. In our deployment it looked like this:
    (passwords, keys) are refused outright; below the confidence band the model is asked whether the
    records state the answer, and if not the answer is marked `no_direct_answer` instead of being
    presented as fact.
-5. **Output** — `## Topics`, `## Facts`, `## Sources` (raw records, credentials masked).
+5. **Output** — one ranked list: facts, records and topics by score, with kind, date and memory;
+   credentials masked; a line is marked "probably outdated" when a newer line in the same answer
+   says the same thing was moved or replaced.
+6. **Language** — `MEMORY_LANGUAGE` (`auto` = the language of the records) is passed to the
+   topic prompts, so summaries and names are written in the memory's language. A topic name is a
+   short noun phrase; English titles and meta-titles ("The summary…") are rejected and retried,
+   then fall back to the top member's name.
 
 `history=true` keeps the previous behaviour (no fusion, no floor, no gate) so temporal questions
 still see outdated facts with their validity period and source.
@@ -66,6 +72,19 @@ The two remaining retrieval misses are known: `F9` — the record with the test-
 pulled in by the value pass, but the reranker still puts broader "white list" records above it;
 `T4` — the `Sync/Shadow` removal is described in a summary, not in a fact or a record that matches
 the Russian wording of the question.
+
+## Answer shape and latency
+
+The answer is a single list ordered by the fusion score, so a raw record that outranks a fact is
+printed above it (this is what the MCP client sees and what MRR measures). Topics no longer sit
+above everything: they compete on the same score and respect the relevance floor.
+
+## Reranker
+
+The fusion reranker is what makes scores comparable and drives abstention. When the endpoint is
+unavailable (it answers 402 when its account balance is empty), recall degrades twice: first to
+embedding cosine similarity, then to reciprocal-rank fusion, and reports `degraded` in the
+response. Quality numbers in this document were measured with a working cross-encoder.
 
 ## Latency
 

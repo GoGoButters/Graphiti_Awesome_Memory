@@ -97,10 +97,16 @@ A query goes through two retrievers in parallel and one reranker:
 3. **Fusion** — one cross-encoder pass over facts and records together; near-duplicates are
    dropped, so the returned scores are comparable and ordered.
 
-The answer is rendered as `## Topics`, `## Facts` and `## Sources` (the raw records). Recall
-abstains instead of guessing: unrelated results are cut by `SEARCH_MIN_SCORE`, lookups for
-secrets (passwords, keys) are refused outright, and a fast-model check marks the answer as
-`## No direct answer` when the records are related but do not state the requested fact.
+The answer is one ranked list (`## Results`): `fact`, `record` (the original text, where exact
+values live) and `topic` lines in score order, each with its date and memory. A line is marked
+`probably outdated` when a newer line in the same answer says the same thing was moved or
+replaced. Recall abstains instead of guessing: unrelated results are cut by `SEARCH_MIN_SCORE`,
+lookups for secrets (passwords, keys) are refused outright, and the answer says so when the
+records are related but do not state the requested fact. When the cross-encoder is unavailable
+the order falls back to embedding similarity, then to reciprocal-rank fusion.
+
+Topic summaries and names are written in the memory's language: `MEMORY_LANGUAGE` (`auto` by
+default) picks the language most of the records are written in.
 
 Search knobs live in the UI (Settings → Search): search over records on/off and its depth,
 the relevance floor, the answer check and its confidence band, recency weight, reranker on/off.
