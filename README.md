@@ -62,7 +62,7 @@ URL `http://<host>:8000/mcp`, header `Authorization: Bearer gm_…`. Tools:
 
 | Tool | Purpose |
 |---|---|
-| `memory_recall(query, limit=8, history=false, memory="")` | Topics and facts for a query across the key's memories; `history=true` adds outdated facts with their validity period and source |
+| `memory_recall(query, limit=8, history=false, memory="")` | Topics, facts and raw source records for a query across the key's memories; `history=true` adds outdated facts with their validity period and source |
 | `memory_save(text, memory="")` | Save one fact; a parent's write is routed to the matching memory unless `memory` names one |
 | `memory_activity(days=3)` | What other agents recently wrote into these memories |
 | `memory_overview()` | The key's memories, what each holds, main topics |
@@ -84,6 +84,26 @@ Same key, `Authorization: Bearer gm_…` (or `X-API-KEY`):
 | `GET /v1/episodes?memory=&limit=` | Raw records |
 
 OpenAPI docs: `/docs`.
+
+### How recall works
+
+A query goes through two retrievers in parallel and one reranker:
+
+1. **Graph facts** — BM25 + vector over entities, edges and communities (graphiti's combined
+   hybrid search), temporally filtered and freshness-weighted.
+2. **Raw records** — BM25 and exact-identifier passes over the episode text
+   (`Episodic.search_text`, a normalized copy: digit groups joined, Cyrillic words stemmed), so
+   IPs, versions, prices and flag names that extraction left in the record are still found.
+3. **Fusion** — one cross-encoder pass over facts and records together; near-duplicates are
+   dropped, so the returned scores are comparable and ordered.
+
+The answer is rendered as `## Topics`, `## Facts` and `## Sources` (the raw records). Recall
+abstains instead of guessing: unrelated results are cut by `SEARCH_MIN_SCORE`, lookups for
+secrets (passwords, keys) are refused outright, and a fast-model check marks the answer as
+`## No direct answer` when the records are related but do not state the requested fact.
+
+Search knobs live in the UI (Settings → Search): search over records on/off and its depth,
+the relevance floor, the answer check and its confidence band, recency weight, reranker on/off.
 
 ### Legacy API
 
@@ -175,6 +195,22 @@ returns the largest topics as an overview.
 | Nightly incremental update | ≈ 1 per changed community (+ new clusters), typically 10–40 per night |
 | Search / profile | 0 (no LLM) |
 
+
+## Recall quality (eval)
+
+`scripts/memory_eval.py` runs the real recall pipeline for a profile and scores a gold set of
+questions with known answers (`scripts/eval_gold.jsonl`, categories: factual, multi-hop, temporal,
+cross-agent, negative):
+
+```bash
+make eval                      # docker compose exec graphiti python /app/scripts/memory_eval.py --profile Hermes
+make eval-quick                # factual + negative only
+docker compose exec graphiti python /app/scripts/memory_eval.py --profile Hermes --reader --compare /backups/eval.json
+```
+
+It reports hit@1/3/8, MRR, precision@8, abstention on questions that must return nothing, latency
+p50/p95 and the answer size in tokens, and writes a JSON report. `--reader` additionally lets the
+model answer from the returned context and scores that answer.
 
 ## Development
 

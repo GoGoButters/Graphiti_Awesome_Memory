@@ -19,6 +19,7 @@ this is not supported upstream.
 import asyncio
 import logging
 import uuid
+from collections import OrderedDict
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone, timedelta
 from graphiti_core import Graphiti
@@ -389,6 +390,42 @@ def _patched_json_loads(s, *args, **kwargs):
 
 
 json.loads = _patched_json_loads
+
+
+class CachingEmbedder:
+    """Wraps the embedder with a small LRU cache.
+
+    A remote embedding call costs ~1.4 s and dominates recall latency; agent
+    questions repeat a lot, so identical texts are answered from memory.
+    """
+
+    def __init__(self, inner, size: int = 512):
+        self.inner = inner
+        self.size = size
+        self._cache: "OrderedDict[str, list[float]]" = OrderedDict()
+
+    async def create(self, input_data):
+        if not isinstance(input_data, str):
+            return await self.inner.create(input_data)
+        cached = self._cache.get(input_data)
+        if cached is not None:
+            self._cache.move_to_end(input_data)
+            return cached
+        vector = await self.inner.create(input_data)
+        self._cache[input_data] = vector
+        if len(self._cache) > self.size:
+            self._cache.popitem(last=False)
+        return vector
+
+    async def create_batch(self, input_data_list):
+        todo = [t for t in input_data_list if t not in self._cache]
+        if todo:
+            vectors = await self.inner.create_batch(todo)
+            for text, vector in zip(todo, vectors):
+                self._cache[text] = vector
+                if len(self._cache) > self.size:
+                    self._cache.popitem(last=False)
+        return [self._cache[t] for t in input_data_list]
 
 
 class RemoteRerankerClient(CrossEncoderClient):
@@ -1776,7 +1813,7 @@ class GraphitiWrapper:
 
         self.client = Graphiti(
             llm_client=llm_client,
-            embedder=embedder,
+            embedder=CachingEmbedder(embedder),
             cross_encoder=reranker,
             graph_driver=self._driver,
         )
