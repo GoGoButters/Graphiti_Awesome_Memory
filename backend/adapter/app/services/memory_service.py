@@ -266,12 +266,14 @@ async def search(
     ] + [
         {"kind": "episode", "text": e["text"], "payload": e} for e in episodes
     ]
+    # The fusion pass always reranks: one cross-encoder call over facts and
+    # episodes is what makes their scores comparable (graphiti's own edge rerank
+    # is optional, see USE_RERANKER).
     reranker = None
-    if settings.USE_RERANKER:
-        try:
-            reranker = graphiti_client.client.cross_encoder
-        except Exception:
-            reranker = None
+    try:
+        reranker = graphiti_client.client.cross_encoder
+    except Exception:
+        reranker = None
     reranked = False
     if candidates:
         ranked, reranked = await retrieval.rank_candidates(reranker, query, candidates)
