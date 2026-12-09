@@ -227,23 +227,31 @@ async def rank_candidates(
     return sorted(candidates, key=lambda c: -c["score"])
 
 
+def dedupe_ranked(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Drop near-identical entries (same fact restated, episode repeating a fact)."""
+    return _dedupe(candidates)
+
+
 async def gather(*coros):
     return await asyncio.gather(*coros, return_exceptions=True)
 
 
-_GATE_PROMPT = """You check whether a memory base can answer a question.
+_GATE_PROMPT = """You verify a memory base before it answers a question.
 
 Question: {query}
 
 Records from the memory base:
 {context}
 
-Answer YES only if these records contain the answer to the question, even partially.
-Answer NO if they merely share the topic, mention the same project or are otherwise unrelated.
-Answer with one word: YES or NO."""
+Reply YES only if one of the records states the fact that was asked for: the
+exact value, name, date, cause, decision or instruction.
+Reply NO if the records are only about the same project, person or topic but do
+not state the requested fact, and NO if they describe related events or
+different values. Do not use outside knowledge.
+Reply with exactly one word: YES or NO."""
 
 
-async def answer_gate(llm_client, query: str, texts: List[str], timeout: float = 12.0) -> Optional[bool]:
+async def answer_gate(llm_client, query: str, texts: List[str], timeout: float = 6.0) -> Optional[bool]:
     """Ask the fast model whether the records actually answer the query.
 
     Returns None when the check is unavailable, so callers can fall back to
@@ -251,7 +259,7 @@ async def answer_gate(llm_client, query: str, texts: List[str], timeout: float =
     """
     if llm_client is None or not texts:
         return None
-    context = "\n".join(f"- {t[:500]}" for t in texts[:5])
+    context = "\n".join(f"- {t[:300]}" for t in texts[:5])
     try:
         from graphiti_core.prompts.models import Message
 

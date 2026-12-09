@@ -267,6 +267,7 @@ async def search(
             reranker = None
     if candidates:
         ranked = await retrieval.rank_candidates(reranker, query, candidates)
+        ranked = retrieval.dedupe_ranked(ranked)
     else:
         ranked = []
     facts = [
@@ -294,10 +295,15 @@ async def search(
     if settings.SEARCH_ANSWER_GATE and not history and not no_data and (facts or episodes):
         top = max([f["score"] for f in facts[:3]] + [e["score"] for e in episodes[:2]] or [0.0])
         if top < settings.SEARCH_GATE_BELOW_SCORE:
+            judge_llm = graphiti_client.fast_llm
+            try:
+                judge_llm = graphiti_client.client.llm_client or judge_llm
+            except Exception:
+                pass
             judged = await retrieval.answer_gate(
-                graphiti_client.fast_llm,
+                judge_llm,
                 query,
-                [f["fact"] for f in facts[:5]] + [e["text"] for e in episodes[:3]],
+                [f["fact"] for f in facts[:3]] + [e["text"] for e in episodes[:2]],
             )
             if judged is False:
                 no_data = True
