@@ -132,3 +132,22 @@ def test_answer_gate_reads_no_data():
     assert asyncio.run(retrieval.answer_gate(
         _FakeClient("3.4.7"), "m", "версия?", ["..."])) is True
     assert asyncio.run(retrieval.answer_gate(None, "m", "версия?", ["..."])) is None
+
+
+def test_value_regexes_match_neo4j_style_patterns():
+    import re as _re
+
+    ip = retrieval._VALUE_REGEXES["ip"]
+    assert _re.match(ip, "2026-12-06: тестовый стенд, адрес 192.168.1.164, nginx")
+    assert not _re.match(ip, "тестовый стенд без адреса")
+    # (?s) lets the pattern span lines; the index text is lowercased
+    assert _re.match(retrieval._VALUE_REGEXES["price"], "цена:\n4 800 eur")
+    assert _re.match(retrieval._VALUE_REGEXES["version"], "обновили до 3.4.7")
+
+
+def test_value_types_are_detected():
+    assert retrieval.asked_value_types("какой IP тестового стенда") == ["ip"]
+    assert "version" in retrieval.asked_value_types("какая версия панели")
+    assert retrieval.asked_value_types("кто партнёр по Smart Tester") == []
+    # "update" must not be read as a date question
+    assert "date" not in retrieval.asked_value_types("n8n update 4 декабря")
