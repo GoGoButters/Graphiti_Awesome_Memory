@@ -289,7 +289,12 @@ async def episode_candidates(
             q=_lucene_query(terms), n=limit * 3, pass_name="raw",
         )
 
-    ranked = sorted(results.values(), key=lambda r: -r["score"])[: limit * 2]
+    # Records found by the exact/value passes must survive the cut even when BM25
+    # ranks some broader text higher: these are the ones that carry the value.
+    def _pre_score(r: Dict[str, Any]) -> float:
+        return r["score"] + (2.0 if r["sources"] & {"exact", "value"} else 0.0)
+
+    ranked = sorted(results.values(), key=lambda r: -_pre_score(r))[: limit * 2]
     names = written_by_names or {}
     for r in ranked:
         r["agent"] = names.get(r.get("written_by")) or ""
