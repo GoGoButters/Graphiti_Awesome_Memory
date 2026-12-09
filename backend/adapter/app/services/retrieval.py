@@ -212,8 +212,13 @@ async def rank_candidates(
         return [], False
     scores: List[float]
     if reranker is not None:
+        from app.core.config import settings
+
         try:
-            ranked = await reranker.rank(query, [c["text"] for c in candidates])
+            ranked = await asyncio.wait_for(
+                reranker.rank(query, [c["text"] for c in candidates]),
+                timeout=settings.RERANKER_TIMEOUT,
+            )
             by_text = {text: score for text, score in ranked}
             scores = [by_text.get(c["text"], 0.0) for c in candidates]
         except Exception as e:
@@ -277,9 +282,9 @@ async def answer_gate(client, model: str, query: str, texts: List[str],
     except Exception as e:
         logger.warning(f"Answer gate failed: {type(e).__name__}: {e}")
         return None
-    upper = answer.upper()
-    if upper.startswith("NO_DATA") or upper.startswith("NO DATA"):
+    lowered = answer.lower()
+    if "no_data" in lowered or "no data" in lowered or not answer:
         return False
-    return True if answer else None
+    return True
 
 

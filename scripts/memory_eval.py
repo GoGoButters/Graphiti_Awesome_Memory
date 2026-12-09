@@ -105,7 +105,8 @@ Records:
 {context}
 
 If the records do not contain the answer, reply exactly NO_DATA.
-Otherwise answer in one short sentence with the exact values from the records."""
+Otherwise answer in one short sentence with the exact values from the records.
+Plain text, no JSON."""
 
 
 async def _read_answer(client, model: str, query: str, facts, episodes) -> Dict[str, Any]:
@@ -126,7 +127,8 @@ async def _read_answer(client, model: str, query: str, facts, episodes) -> Dict[
         text = (resp.choices[0].message.content or "").strip()
     except Exception as e:
         return {"answer": f"ERROR {type(e).__name__}", "ok": False}
-    return {"answer": text[:500], "no_data": text.upper().startswith("NO_DATA")}
+    lowered = text.lower()
+    return {"answer": text[:500], "no_data": "no_data" in lowered or "no data" in lowered}
 
 
 async def run(args) -> Dict[str, Any]:
