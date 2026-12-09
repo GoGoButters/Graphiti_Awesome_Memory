@@ -245,6 +245,15 @@ class CommunityService:
             return fallback
 
     async def _pair(self, left: str, right: str, language: str = "ru") -> str:
+        if self.text_llm is None:
+            # No raw client (tests, custom wiring): keep graphiti's own prompt
+            async with self._sem:
+                self._budget.used += 1
+                try:
+                    return await _community_ops.summarize_pair(self.llm, (left, right))
+                except Exception as e:
+                    logger.warning(f"Community summarize_pair failed, concatenating: {type(e).__name__}")
+                    return truncate_at_sentence(f"{left} {right}", MAX_SUMMARY_CHARS)
         prompt = _SUMMARY_PROMPT.format(language=_LANG_NAMES.get(language, language),
                                         chars=MAX_SUMMARY_CHARS, notes=f"- {left}\n- {right}")
         merged = await self._text(prompt, truncate_at_sentence(f"{left} {right}", MAX_SUMMARY_CHARS),
@@ -252,6 +261,15 @@ class CommunityService:
         return truncate_at_sentence(merged, MAX_SUMMARY_CHARS)
 
     async def _name(self, summary: str, fallback: str, language: str = "ru") -> str:
+        if self.text_llm is None:
+            async with self._sem:
+                self._budget.used += 1
+                try:
+                    name = await _community_ops.generate_summary_description(self.llm, summary)
+                except Exception as e:
+                    logger.warning(f"Community name generation failed: {type(e).__name__}")
+                    name = ""
+            return (name or fallback).strip()[:200]
         prompt = _NAME_PROMPT.format(language=_LANG_NAMES.get(language, language), notes=summary[:2000])
         # The free model spends part of the budget on reasoning: a short cap
         # returns an empty message, so names get a wide one and are trimmed after.

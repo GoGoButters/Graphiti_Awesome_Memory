@@ -381,7 +381,7 @@ async def rank_candidates(
         if recency_weight > 0 and recency_factor is not None:
             score = (1 - recency_weight) * score + recency_weight * recency_factor(c)
         c["score"] = score
-    return sorted(candidates, key=lambda c: -c["score"]), used_reranker
+    return sorted(candidates, key=lambda c: -c["score"]), mode
 
 
 async def gather(*coros):

@@ -189,22 +189,25 @@ def _tokens(text: str) -> set:
     return {t.lower() for t in _TOKEN.findall(text or "")}
 
 
+def _day(value) -> str:
+    return str(value or "")[:10]
+
+
 def _mark_superseded(results: List[Dict[str, Any]]) -> None:
-    """Flag results a newer result in the same answer says were moved or replaced.
+    """Flag results a better-ranked result in the same answer says were moved/replaced.
 
     Graphiti invalidates a fact only when the write model recognises a
     contradiction; a record ("relay was set up on A", then "relay moved from A to
-    B") is never invalidated. Sharing an identifier plus a move verb is enough to
-    warn the reader instead of presenting both as current.
+    B") is never invalidated. A higher-ranked line carrying a move verb and a
+    shared identifier is enough to warn the reader instead of presenting both as
+    current. Dates only break ties: a line dated later than the other is never
+    marked by it.
     """
-    dated = [r for r in results if r.get("date")]
-    for item in dated:
-        for other in dated:
-            if other is item or not other.get("date"):
-                continue
-            if str(other["date"]) <= str(item["date"]):
-                continue
+    for i, item in enumerate(results):
+        for other in results[:i]:
             if not _MOVED.search(other.get("text") or ""):
+                continue
+            if _day(other.get("date")) and _day(item.get("date")) and _day(other["date"]) < _day(item["date"]):
                 continue
             if _tokens(item.get("text") or "") & _tokens(other.get("text") or ""):
                 item["probably_outdated"] = True
