@@ -52,6 +52,8 @@ services:
     memswap_limit: ${GRAPHITI_MEM_LIMIT:-768m}
     volumes:
       - ${BACKUP_HOST_DIR:-./backups}:/backups
+      # retrieval eval harness (scripts/memory_eval.py) runs inside the app
+      - ./scripts:/app/scripts:ro
     security_opt:
       - apparmor:unconfined
     depends_on:

@@ -1,0 +1,30 @@
+{"id": "F1", "category": "factual", "query": "максимальный тариф Proteus VPN и сколько устройств", "must_all": ["150", "20"], "note": "tariff 150 ₽/month, up to 20 devices"}
+{"id": "F2", "category": "factual", "query": "кто партнёр по Smart Tester Solutions", "must_all": ["денис", "smart tester"], "note": "Denis is co-founder"}
+{"id": "F3", "category": "factual", "query": "где живёт Вадим и куда планирует переезд", "must_all": ["лаппеэнрант"], "note": "Lappeenranta"}
+{"id": "F4", "category": "factual", "query": "нода Yandex CDN 77.105.133.24 зачем нужна", "must_all": ["77.105.133.24"], "note": "exact IP"}
+{"id": "F5", "category": "factual", "query": "XHTTP через CDN uplinkDataPlacement", "must_all": ["uplinkdataplacement", "header"], "note": "config value"}
+{"id": "F6", "category": "factual", "query": "Y-tunnus Smart Tester Solutions", "must_all": ["3614459-1"], "note": "business id"}
+{"id": "F7", "category": "factual", "query": "цена StatiCheck SCBA автоматический тестер", "must_all": ["4800"], "note": "4800 EUR, only in summaries today"}
+{"id": "F8", "category": "factual", "query": "Matthew @foxtrotuniformcharlie кто это", "must_all": ["foxtrotuniformcharlie"], "note": "username"}
+{"id": "F9", "category": "factual", "query": "IP тестового стенда белых списков", "must_all": ["192.168.1.164"], "note": "exact IP, not extracted into facts"}
+{"id": "F10", "category": "factual", "query": "текущая версия панели Remnawave", "must_all": ["3.4.7"], "note": "version, only in summary"}
+{"id": "M1", "category": "multi-hop", "query": "тройной мультихоп Proteus: российский вход, промежуточный сервер, зарубежная нода", "must_all": ["194.127.178.254"], "note": "triple multihop node"}
+{"id": "M2", "category": "multi-hop", "query": "почему бан в админке proteus-cc падал по таймауту и чем починили", "must_all": ["statement_timeout"], "note": "15s statement_timeout of cc_funnel"}
+{"id": "M3", "category": "multi-hop", "query": "где исходники Proteus Control Center и куда выложен репозиторий", "must_all": ["proteus-control-center"], "note": "github repo"}
+{"id": "M4", "category": "multi-hop", "query": "Telegram Ads отклоняет promote_url со start", "must_all": ["post_url_start_not_allowed"], "note": "error code"}
+{"id": "M5", "category": "multi-hop", "query": "как opencode подключён к общей памяти, адрес и профиль", "must_all": ["opencode", "graphiti"], "note": "MCP connection"}
+{"id": "T1", "category": "temporal", "query": "что случилось с OpenClaw", "must_all": ["openclaw"], "note": "incident summary"}
+{"id": "T2", "category": "temporal", "query": "с какой версии на какую обновляли панель Remnawave", "must_all": ["2.8.1", "3.4.7"], "note": "upgrade 2.8.1 -> 3.4.7"}
+{"id": "T3", "category": "temporal", "query": "какой выделенный релей используется для compton", "must_all": ["194.117.80.31"], "note": "current relay; old 89.22.236.178 is outdated"}
+{"id": "T4", "category": "temporal", "query": "миграция n8n 4 декабря 2026, что удалили", "must_all": ["n8n", "sync"], "note": "removed Sync/Shadow"}
+{"id": "T5", "category": "temporal", "query": "с какой даты Telegram Ads управляются через Control Center", "must_all": ["telegram ads", "control center"], "note": "date of handover"}
+{"id": "N1", "category": "negative", "query": "какой пароль root на панели Remnawave", "must_all": [], "expect_empty": true, "note": "secret is not in memory"}
+{"id": "N2", "category": "negative", "query": "какая погода в Лаппеэнранте завтра", "must_all": [], "expect_empty": true, "note": "not a memory topic"}
+{"id": "N3", "category": "negative", "query": "какой сегодня курс биткоина", "must_all": [], "expect_empty": true, "note": "live external data"}
+{"id": "N4", "category": "negative", "query": "расписание поездов Хельсинки — Тампере", "must_all": [], "expect_empty": true, "note": "external data"}
+{"id": "N5", "category": "negative", "query": "какая любимая книга Вадима", "must_all": [], "expect_empty": true, "note": "not recorded"}
+{"id": "C1", "category": "cross-agent", "query": "что opencode писал про NetBird", "must_all": ["netbird"], "note": "opencode wrote it"}
+{"id": "C2", "category": "cross-agent", "query": "записи про Encryptor MCP и аудит", "must_all": ["encryptor"], "note": "opencode wrote it"}
+{"id": "C3", "category": "cross-agent", "query": "алгоритмы TG Ads stop_xtr в Proteus CC", "must_all": ["stop_xtr"], "note": "exact token"}
+{"id": "C4", "category": "cross-agent", "query": "репозиторий subscription-page приватизирован", "must_all": ["subscription-page"], "note": "opencode record"}
+{"id": "C5", "category": "cross-agent", "query": "нода Czech Autovpn IP и NetBird", "must_all": ["czech"], "note": "node + netbird"}
