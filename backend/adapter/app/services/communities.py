@@ -96,6 +96,21 @@ def _member_text(name: Optional[str], summary: Optional[str], limit: int) -> str
     return text[:limit]
 
 
+def _member_body(member: str) -> str:
+    """Drop the "Name: " prefix; with several members the names repeat otherwise."""
+    _, _, body = member.partition(": ")
+    return (body or member).strip()
+
+
+def _topic_name(texts: List[str], fallback: str) -> str:
+    """A readable topic name from the members: the first that is not a bare id."""
+    for member in texts:
+        name = member.split(":", 1)[0].strip()
+        if 3 <= len(name) <= 60 and any(ch.isalpha() for ch in name) and not name.isdigit():
+            return name
+    return fallback
+
+
 _LANG_NAMES = {
     "ru": "Russian", "en": "English", "de": "German", "fi": "Finnish", "fr": "French",
     "es": "Spanish", "it": "Italian", "pl": "Polish", "uk": "Ukrainian", "et": "Estonian",
@@ -305,7 +320,7 @@ class CommunityService:
     async def _describe(self, texts: List[str], language: str = "ru") -> Tuple[str, str, Optional[List[float]]]:
         """Summary, name and name embedding for a set of member texts."""
         summary = await self._summarize(texts, language)
-        fallback = texts[0].split(":", 1)[0] if texts else "Community"
+        fallback = _topic_name(texts, "Community") if texts else "Community"
         name = await self._name(summary, fallback, language)
         return summary, name, await self._embed(name)
 
