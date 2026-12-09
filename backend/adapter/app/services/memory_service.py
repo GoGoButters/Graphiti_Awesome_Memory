@@ -296,13 +296,8 @@ async def search(
     if settings.SEARCH_ANSWER_GATE and reranked and not history and not no_data and (facts or episodes):
         top = max([f["score"] for f in facts[:3]] + [e["score"] for e in episodes[:2]] or [0.0])
         if top < settings.SEARCH_GATE_BELOW_SCORE:
-            judge_llm = graphiti_client.fast_llm
-            try:
-                judge_llm = graphiti_client.client.llm_client or judge_llm
-            except Exception:
-                pass
             judged = await retrieval.answer_gate(
-                judge_llm,
+                graphiti_client.llm_http, settings.LLM_MODEL,
                 query,
                 [f["fact"] for f in facts[:3]] + [e["text"] for e in episodes[:2]],
             )

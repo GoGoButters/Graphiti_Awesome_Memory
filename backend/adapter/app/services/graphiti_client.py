@@ -47,7 +47,12 @@ EXTRACTION_GUIDANCE = (
     "turn an event into a present state. A state (how something is configured or works now) "
     "should name what it replaced when the text says so, e.g. 'X is configured via Z instead of "
     "Y'. A new fact contradicts an old one only if both cannot be true at the same time; "
-    "additional details, a later event or a different aspect of the same thing are not contradictions."
+    "additional details, a later event or a different aspect of the same thing are not contradictions. "
+    "Exact values: keep identifiers, version numbers, IP and host addresses, prices, amounts, "
+    "dates, ports and token/flag names exactly as written inside the fact text that mentions "
+    "them (e.g. 'Remnawave shipped 2.8.1 -> 3.4.7', 'the test stand is 192.168.1.164 at 8000'), "
+    "instead of leaving them only in the entity or episode summary. Never put secrets, passwords "
+    "or private keys into a fact."
 )
 
 # Episode metadata stored on the Episodic node
@@ -554,6 +559,8 @@ class GraphitiWrapper:
         self._episode_semaphore = None
         # Fast model client for cheap judgements (recall answer gate)
         self.fast_llm = None
+        # Raw OpenAI-compatible client for short, non-JSON judgements
+        self.llm_http = None
         try:
             import os
 
@@ -1775,6 +1782,7 @@ class GraphitiWrapper:
         )
         self.communities = CommunityService(self._driver, community_llm_client, embedder)
         self.fast_llm = community_llm_client
+        self.llm_http = llm_async_client
         self._episode_semaphore = None  # picks up EPISODE_CONCURRENCY changes
         self.configured = self.models_configured()
         logger.info(

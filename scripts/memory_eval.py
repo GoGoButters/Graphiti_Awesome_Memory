@@ -108,29 +108,29 @@ If the records do not contain the answer, reply exactly NO_DATA.
 Otherwise answer in one short sentence with the exact values from the records."""
 
 
-async def _read_answer(llm, query: str, facts, episodes) -> Dict[str, Any]:
+async def _read_answer(client, model: str, query: str, facts, episodes) -> Dict[str, Any]:
     """Let a model answer from the returned context, as a client would."""
-    from graphiti_core.prompts.models import Message
-
     context = "\n".join(f"- {f['fact']}" for f in facts[:8])
     context += "\n" + "\n".join(f"- {e['text'][:400]}" for e in episodes[:4])
     try:
         resp = await asyncio.wait_for(
-            llm.generate_response(
-                messages=[Message(role="user", content=_READ_PROMPT.format(query=query, context=context))],
+            client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user",
+                           "content": _READ_PROMPT.format(query=query, context=context)}],
                 max_tokens=200,
+                temperature=0,
             ),
             timeout=40.0,
         )
+        text = (resp.choices[0].message.content or "").strip()
     except Exception as e:
         return {"answer": f"ERROR {type(e).__name__}", "ok": False}
-    if isinstance(resp, dict):
-        resp = resp.get("answer") or resp.get("content") or str(resp)
-    text = str(resp).strip()
     return {"answer": text[:500], "no_data": text.upper().startswith("NO_DATA")}
 
 
 async def run(args) -> Dict[str, Any]:
+    from app.core.config import settings
     from app.services import memory_service as ms
 
     cases: List[Dict[str, Any]] = []
@@ -150,7 +150,7 @@ async def run(args) -> Dict[str, Any]:
     if args.reader:
         from app.services.graphiti_client import graphiti_client
 
-        llm = graphiti_client.client.llm_client
+        llm = graphiti_client
     ctx = await _make_ctx(args.profile)
     print(f"profile: {ctx.profile.get('name')} · memories: {', '.join(p.get('name') or p['group_id'] for p in ctx.profiles)}")
     print(f"gold: {args.gold} · cases: {len(cases)} · limit: {args.limit}\n")
@@ -198,7 +198,8 @@ async def run(args) -> Dict[str, Any]:
         scores = [float(f.get("score") or 0.0) for f in facts]
         read = None
         if args.reader and error is None:
-            read = await _read_answer(llm, case["query"], raw_facts, raw_episodes)
+            read = await _read_answer(llm.llm_http, settings.LLM_MODEL, case["query"],
+                                      raw_facts, raw_episodes)
             if case.get("expect_empty"):
                 read["ok"] = bool(read.get("no_data"))
             else:

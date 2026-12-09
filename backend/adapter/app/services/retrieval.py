@@ -251,33 +251,35 @@ If the records do not state the answer, reply exactly NO_DATA.
 Otherwise reply with the answer itself in one short line, quoting the values."""
 
 
-async def answer_gate(llm_client, query: str, texts: List[str], timeout: float = 6.0) -> Optional[bool]:
-    """Ask the fast model whether the records actually answer the query.
+async def answer_gate(client, model: str, query: str, texts: List[str],
+                     timeout: float = 8.0) -> Optional[bool]:
+    """Ask a model to answer the query from the records, or say NO_DATA.
 
-    Returns None when the check is unavailable, so callers can fall back to
-    plain score thresholds instead of dropping the answer.
+    Uses the raw OpenAI-compatible client: graphiti's LLMClient always parses a
+    JSON object from the reply, which turns a one-word answer into noise.
+    Returns None when the check is unavailable, so callers fall back to scores.
     """
-    if llm_client is None or not texts:
+    if client is None or not texts:
         return None
     context = "\n".join(f"- {t[:300]}" for t in texts[:5])
     try:
-        from graphiti_core.prompts.models import Message
-
         response = await asyncio.wait_for(
-            llm_client.generate_response(
-                messages=[Message(role="user", content=_GATE_PROMPT.format(query=query, context=context))],
-                max_tokens=8,
+            client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user",
+                           "content": _GATE_PROMPT.format(query=query, context=context)}],
+                max_tokens=120,
+                temperature=0,
             ),
             timeout=timeout,
         )
+        answer = (response.choices[0].message.content or "").strip()
     except Exception as e:
         logger.warning(f"Answer gate failed: {type(e).__name__}: {e}")
         return None
-    if isinstance(response, dict):
-        response = response.get("answer") or response.get("content") or str(response)
-    answer = str(response).strip()
-    if answer.upper().startswith("NO_DATA") or answer.upper().startswith("NO DATA"):
+    upper = answer.upper()
+    if upper.startswith("NO_DATA") or upper.startswith("NO DATA"):
         return False
-    if answer:
-        return True
-    return None
+    return True if answer else None
+
+
