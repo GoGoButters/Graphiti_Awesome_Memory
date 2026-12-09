@@ -62,7 +62,7 @@ class Settings(BaseSettings):
     MEMORY_LANGUAGE: str = "auto"
 
     # Search quality
-    SEARCH_MIN_SCORE: float = 0.2  # Min cross-encoder score (0.0 = no filtering)
+    SEARCH_MIN_SCORE: float = 0.3  # Min cross-encoder score (0.0 = no filtering)
     USE_RERANKER: bool = True  # Use cross-encoder reranker; false = fallback to RRF
     RERANKER_TIMEOUT: int = 5  # seconds; the fusion falls back to RRF on timeout
     RERANKER_MAX_RETRIES: int = 1
