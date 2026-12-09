@@ -15,10 +15,11 @@ from app.services.graphiti_client import graphiti_client
 
 async def main_async(groups, backup: bool) -> None:
     if backup:
-        from app.services.backup_service import backup_service
+        from app.services.backup_service import BackupService
 
+        service = BackupService(graphiti_client._driver)
         path = f"/backups/pre-communities-{datetime.now():%Y%m%d-%H%M%S}.tar.gz"
-        stats = await backup_service.write_archive(await backup_service.list_groups(), path)
+        stats = await service.write_archive(await service.list_groups(), path)
         print(f"backup: {path} ({stats})")
 
     targets = groups or await graphiti_client.communities.groups()
