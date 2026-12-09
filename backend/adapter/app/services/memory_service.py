@@ -299,6 +299,10 @@ async def search(
     reranked = False
     if candidates:
         ranked, reranked = await retrieval.rank_candidates(reranker, query, candidates)
+        if reranked:
+            for c in ranked:
+                c["score"] = float(c["score"]) + retrieval.value_boost(query, c["text"])
+            ranked.sort(key=lambda c: -c["score"])
         ranked = retrieval.dedupe_ranked(ranked)
     else:
         ranked = []

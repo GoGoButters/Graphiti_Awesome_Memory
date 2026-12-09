@@ -149,6 +149,30 @@ def dedupe_ranked(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return _dedupe(candidates)
 
 
+_VALUE_TYPES = (
+    ("ip", re.compile(r"(?i)\b(ip|айпи|адрес|address)\b"),
+     re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")),
+    ("version", re.compile(r"(?i)(верси|version|обнов|upgrade|релиз|release)"),
+     re.compile(r"\b\d+\.\d+(?:\.\d+)?\b")),
+    ("price", re.compile(r"(?i)(цен|стои|price|тариф|€|\$|руб)"),
+     re.compile(r"\b\d[\d\s]{2,}\s*(€|\$|руб|eur|usd|₽)")),
+    ("date", re.compile(r"(?i)(когда|дата|date|с какого|с какой)"),
+     re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\.\d{1,2}\.\d{4}\b")),
+)
+
+
+def value_boost(query: str, text: str) -> float:
+    """Reward a candidate that contains the kind of value the query asks for.
+
+    "какой IP тестового стенда" must prefer the record that actually carries an
+    IP over a record that merely discusses the same stand.
+    """
+    for _name, asks, has in _VALUE_TYPES:
+        if asks.search(query or "") and has.search(text or ""):
+            return 0.15
+    return 0.0
+
+
 async def episode_candidates(
     driver,
     groups: List[str],
