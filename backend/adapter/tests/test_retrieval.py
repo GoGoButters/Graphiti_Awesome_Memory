@@ -1,8 +1,6 @@
 """Raw-episode retrieval: normalization, identifier passes, fusion and dedupe."""
 import asyncio
 
-import pytest
-
 from app.services import retrieval
 
 
@@ -25,7 +23,12 @@ def test_normalize_adds_cyrillic_stems():
 def test_query_terms_drop_stop_words():
     terms = retrieval._query_terms("какая текущая версия панели Remnawave")
     assert "версия" in terms and "remnawave" in terms
-    assert "какая" not in terms and "панели" not in terms
+    assert "какая" not in terms and "кака" not in terms
+
+
+def test_query_terms_are_capped():
+    terms = retrieval._query_terms(" ".join(f"слово{i}" for i in range(80)))
+    assert len(terms) <= 32
 
 
 def test_identifiers_pick_exact_values():
@@ -49,6 +52,16 @@ def test_snippet_windows_around_the_match():
     assert len(snippet) <= 200
 
 
+def test_redact_masks_credentials():
+    text = "pass: 123 password: hunter2 token=abcdef ghp_" + "a" * 30 + " sk-" + "b" * 30
+    masked = retrieval.redact(text)
+    assert "hunter2" not in masked and "abcdef" not in masked
+    assert "a" * 30 not in masked and "b" * 30 not in masked
+    assert "[redacted]" in masked
+    # Ordinary text is untouched
+    assert retrieval.redact("версия панели 3.4.7") == "версия панели 3.4.7"
+
+
 def test_dedupe_ranked_drops_restatements():
     candidates = [
         {"kind": "fact", "text": "Денис — сооснователь Smart Tester Solutions"},
@@ -57,6 +70,15 @@ def test_dedupe_ranked_drops_restatements():
     ]
     kept = retrieval.dedupe_ranked(candidates)
     assert len(kept) == 2
+    assert kept[1]["text"].startswith("Вадим")
+
+
+def test_dedupe_keeps_short_facts_that_differ():
+    candidates = [
+        {"kind": "fact", "text": "Нода Yandex CDN имеет IP 77.105.133.24"},
+        {"kind": "fact", "text": "Нода Yandex CDN имеет IP 188.72.103.4"},
+    ]
+    assert len(retrieval.dedupe_ranked(candidates)) == 2
 
 
 def test_rank_candidates_falls_back_to_rrf_without_reranker():
@@ -81,14 +103,32 @@ def test_rank_candidates_uses_cross_encoder_scores():
     assert ranked[0]["text"] == "b"
 
 
+class _FakeCompletions:
+    def __init__(self, content):
+        self.content = content
+
+    async def create(self, **kwargs):
+        class Msg:
+            pass
+
+        msg = Msg()
+        msg.content = self.content
+        choice = Msg()
+        choice.message = msg
+        resp = Msg()
+        resp.choices = [choice]
+        return resp
+
+
+class _FakeClient:
+    def __init__(self, content):
+        self.chat = type("Chat", (), {})()
+        self.chat.completions = _FakeCompletions(content)
+
+
 def test_answer_gate_reads_no_data():
-    class NoData:
-        async def generate_response(self, messages, max_tokens=None):
-            return "NO_DATA"
-
-    class Answers:
-        async def generate_response(self, messages, max_tokens=None):
-            return "3.4.7"
-
-    assert asyncio.run(retrieval.answer_gate(NoData(), "версия?", ["..."], timeout=1)) is False
-    assert asyncio.run(retrieval.answer_gate(Answers(), "версия?", ["..."], timeout=1)) is True
+    assert asyncio.run(retrieval.answer_gate(
+        _FakeClient('{"summary": "NO_DATA"}'), "m", "версия?", ["..."])) is False
+    assert asyncio.run(retrieval.answer_gate(
+        _FakeClient("3.4.7"), "m", "версия?", ["..."])) is True
+    assert asyncio.run(retrieval.answer_gate(None, "m", "версия?", ["..."])) is None

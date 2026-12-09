@@ -29,8 +29,9 @@ _background: set = set()
 # Secrets are never stored (see the AGENTS policy), so a lookup for one must not
 # return unrelated facts as if they were the answer.
 _SECRET_QUERY = re.compile(
-    r"(?i)(парол\w*|password|passwd|секрет\w*|private[ _-]?key|api[ _-]?key|"
-    r"приватн\w+ ключ|root.{0,20}(парол|password))"
+    r"(?i)(парол\w*|password|passwd|pwd|секрет\w*|secret|token|токен|credential\w*|"
+    r"private[ _-]?key|api[ _-]?key|bearer|ssh[ _-]?key|приватн\w+ ключ|"
+    r"root.{0,20}(парол|password))"
 )
 
 
@@ -220,12 +221,14 @@ async def search(
         family_outdated = {r["u"] for r in res.records}
         if not history:
             hits = [h for h in hits if h.uuid not in family_outdated]
+    from app.services.retrieval import redact
+
     facts = []
     for h in hits:
         md = h.metadata or {}
         stale = bool(md.get("invalid_at") or md.get("expired_at") or h.uuid in family_outdated)
         facts.append({
-            "fact": h.fact,
+            "fact": redact(h.fact),
             "score": round(float(h.score), 3),
             "memory": ctx.name_of(md.get("group_id")),
             "created_at": h.created_at.isoformat() if h.created_at else None,
